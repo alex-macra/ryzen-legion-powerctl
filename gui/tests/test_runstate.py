@@ -10,12 +10,17 @@ from legion_powerctl_gui import model, runstate
 FIXTURE = Path(__file__).parent / "fixtures" / "status.json"
 
 
-def status_with(last_apply, active="balanced-plus", live=None):
+def status_with(last_apply, active="balanced-plus", live=None, gpu=None, gpu_set=None):
     document = json.loads(FIXTURE.read_text(encoding="utf-8"))
     document["last_apply"] = last_apply
     document["active_profile"] = active
     document["live_limits"] = live
+    document["gpu"] = gpu
+    document["gpu_set"] = gpu_set
     return model.parse_status(json.dumps(document))
+
+
+FIXTURE_GPU = json.loads(FIXTURE.read_text(encoding="utf-8"))["gpu"]
 
 
 CONFIRMED = {"profile": "quiet", "result": "ok", "verified": "yes",
@@ -210,6 +215,73 @@ class LiveLimitsTest(unittest.TestCase):
         )
         self.assertIsNone(status.live_limits)
         self.assertEqual(runstate.run_state(status).mark(), ("confirmed", "OK"))
+
+
+GPU_SET = {"power_limit_w": 120, "clock_max_mhz": 2100, "bus_id": "00000000:01:00.0",
+           "set_at": "2026-12-01T10:00:00+02:00"}
+
+
+class GpuRunStateTest(unittest.TestCase):
+
+    def test_the_fixture_gpu_is_read_and_spoken_after_the_cpu_line(self):
+        state = runstate.run_state(model.parse_status(FIXTURE.read_text(encoding="utf-8")))
+        self.assertEqual(state.gpu.state, "active")
+        self.assertEqual(state.gpu.limit_w, 175.0)
+        self.assertIsNone(state.gpu_cap_mhz)
+        self.assertEqual(
+            state.announcement(state.mark()[0]),
+            "Running now: balanced-plus, 70/75/85 W, 72 C cap, confirmed; GPU limit 175 W",
+        )
+
+    def test_the_cap_comes_from_the_set_record_not_from_the_requested_value(self):
+        requested = dict(CONFIRMED, gpu_clock_max="1500", gpu_clock_applied="unsupported")
+        skipped = runstate.run_state(status_with(requested, gpu=FIXTURE_GPU))
+        self.assertIsNone(skipped.gpu_cap_mhz, "a requested but skipped cap is not running")
+        self.assertNotIn("clock cap", skipped.announcement(skipped.mark()[0]))
+        recorded = runstate.run_state(status_with(requested, gpu=FIXTURE_GPU, gpu_set=GPU_SET))
+        self.assertEqual(recorded.gpu_cap_mhz, 2100)
+        self.assertEqual(
+            recorded.announcement(recorded.mark()[0]),
+            "Running now: quiet, 45/50/60 W, 78 C cap, confirmed; "
+            "GPU limit 175 W, GPU clock cap 2100 MHz",
+        )
+
+    def test_a_gpu_shows_even_when_nothing_was_applied_to_the_cpu(self):
+        state = runstate.run_state(status_with(None, gpu=FIXTURE_GPU, gpu_set=GPU_SET))
+        self.assertEqual(
+            state.announcement(state.mark()[0]),
+            "Running now: firmware defaults, nothing applied since this boot; "
+            "GPU limit 175 W, GPU clock cap 2100 MHz",
+        )
+
+    def test_an_asleep_gpu_is_not_read_and_a_missing_one_adds_nothing(self):
+        asleep = dict(FIXTURE_GPU, state="asleep", enforced_power_limit_w=None)
+        state = runstate.run_state(status_with(CONFIRMED, gpu=asleep, gpu_set=GPU_SET))
+        self.assertEqual(
+            state.announcement(state.mark()[0]),
+            "Running now: quiet, 45/50/60 W, 78 C cap, confirmed; NVIDIA GPU asleep, not read",
+        )
+        none = runstate.run_state(status_with(CONFIRMED, gpu_set=GPU_SET))
+        self.assertIsNone(none.gpu)
+        self.assertEqual(
+            none.announcement(none.mark()[0]), "Running now: quiet, 45/50/60 W, 78 C cap, confirmed"
+        )
+
+    def test_a_status_built_without_the_gpu_keys_still_works(self):
+        status = model.Status(
+            version="0.3.0", active_profile="quiet", power_profile=None, cpu_driver=None,
+            cpu_epp=None, ryzenadj=None, service_enabled=None, service_active=None,
+            last_apply=CONFIRMED,
+        )
+        state = runstate.run_state(status)
+        self.assertIsNone(state.gpu)
+        self.assertIsNone(state.gpu_cap_mhz)
+
+    def test_the_raise_confirmation_stays_cpu_only(self):
+        running = runstate.run_state(status_with(CONFIRMED, gpu=FIXTURE_GPU, gpu_set=GPU_SET))
+        profile = model.Profile(name="quiet", stapm_w=45, slow_w=50, fast_w=60, temp_c=78,
+                                gpu_power_limit="175", gpu_clock_max="3000")
+        self.assertEqual(runstate.raising_deltas(running, profile), [])
 
 
 class RaisingDeltasTest(unittest.TestCase):

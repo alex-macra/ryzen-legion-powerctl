@@ -7,6 +7,8 @@ import os
 import re
 from dataclasses import dataclass, field
 
+from . import gpu
+
 SCHEMA_VERSION = 1
 
 POWER_MIN_W = 5
@@ -57,6 +59,8 @@ class Profile:
     max_freq_mhz: str = "unchanged"
     boost: str = "unchanged"
     epp: str = "unchanged"
+    gpu_power_limit: str = ""
+    gpu_clock_max: str = ""
 
     def summary(self) -> str:
         if not self.valid:
@@ -78,6 +82,8 @@ class Status:
     profiles: list[Profile] = field(default_factory=list)
     live_limits: dict | None = None
     boot: dict | None = None
+    gpu: gpu.Facts | None = None
+    gpu_set: dict | None = None
 
 
 @dataclass
@@ -137,6 +143,7 @@ def parse_status(payload: str) -> Status:
                 max_freq_mhz=str(entry.get("max_freq_mhz", "unchanged")),
                 boost=str(entry.get("boost", "unchanged")),
                 epp=str(entry.get("epp", "unchanged")),
+                **gpu.profile_values(entry),
             )
             profiles.append(
                 profile if not validate_profile(profile)
@@ -159,6 +166,8 @@ def parse_status(payload: str) -> Status:
         profiles=profiles,
         live_limits=data.get("live_limits") if isinstance(data.get("live_limits"), dict) else None,
         boot=data.get("boot") if isinstance(data.get("boot"), dict) else None,
+        gpu=gpu.parse_facts(data.get("gpu"), data.get("last_apply")),
+        gpu_set=data.get("gpu_set") if isinstance(data.get("gpu_set"), dict) else None,
     )
 
 
@@ -254,6 +263,7 @@ def validate_profile(profile: Profile) -> list[str]:
             problems.append("Minimum frequency cannot exceed maximum frequency.")
     if any(character in CONTROL_CHARACTERS for character in profile.description):
         problems.append("Description must be a single line with no control characters.")
+    problems += gpu.value_problems(profile.gpu_power_limit, profile.gpu_clock_max)
     return problems
 
 
@@ -315,6 +325,7 @@ def build_configure_args(
         "--boost", profile.boost,
         "--epp", profile.epp,
         "--description", profile.description,
+        "--gpu-power-limit", profile.gpu_power_limit, "--gpu-clock-max", profile.gpu_clock_max,
     ]
     if select:
         args.append("--select")

@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime
 
-from . import model
+from . import gpu, model
 
 ASCII_DIGITS = re.compile(r"[0-9]+")
 
@@ -38,6 +38,8 @@ class RunState:
     live: str = ""
     live_detail: str = ""
     live_checked_at: str = ""
+    gpu: gpu.Facts | None = None
+    gpu_cap_mhz: float | None = None
 
     @property
     def applied(self) -> bool:
@@ -87,6 +89,10 @@ class RunState:
         return f"{self.live_detail}{checked}"
 
     def announcement(self, mark: str) -> str:
+        extra = gpu.fragment(self.gpu, self.gpu_cap_mhz)
+        return self.cpu_announcement(mark) + (f"; {extra}" if extra else "")
+
+    def cpu_announcement(self, mark: str) -> str:
         if not self.applied:
             return "Running now: firmware defaults, nothing applied since this boot"
         detail = self.summary()
@@ -120,6 +126,7 @@ def run_state(status: model.Status) -> RunState:
     state.live = live.get("state") if live.get("state") in LIVE_STATES else ""
     state.live_detail = str(live.get("detail") or "")
     state.live_checked_at = str(live.get("checked_at") or "")
+    state.gpu, state.gpu_cap_mhz = status.gpu, gpu.recorded_cap(status.gpu_set)
     for _label, key, _unit in LIMITS:
         raw = str(record.get(key))
         setattr(state, key, int(raw) if ASCII_DIGITS.fullmatch(raw) else None)

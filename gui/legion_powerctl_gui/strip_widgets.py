@@ -6,7 +6,7 @@ from PySide6.QtCore import QEvent, QObject, QRectF, QSize, Qt, QVariantAnimation
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QCheckBox, QLabel, QSizePolicy, QStyle, QWidget
 
-from . import runstate, styles, theme
+from . import gpu, runstate, styles, theme
 
 DOT = 8
 DOT_GAP = 3
@@ -127,6 +127,7 @@ class Readout(QLabel):
             for value, (label, _key, unit) in zip(state.limits() or [], runstate.LIMITS)
         ]
         self.setText(state.summary())
+        self.setToolTip(gpu.fragment(state.gpu, state.gpu_cap_mhz))
         self.updateGeometry()
         self.update()
 

@@ -82,6 +82,31 @@ name give way, and when the badge and the time above it still do not fit, the bo
 up the rest. A name that gives way is cut short with an ellipsis on screen while its text and
 accessible name stay whole, so a figure, the badge or the time is never the thing that is cut.
 
+The strip keeps exactly the four CPU figures with an NVIDIA GPU too; the GPU adds no tile.
+Its facts go into the readout's tooltip and the end of the running cell's spoken text instead,
+for example `GPU limit 175 W, GPU clock cap 2100 MHz`. The limit is the one the driver enforces
+now (`gpu.enforced_power_limit_w`), read only while the GPU is awake; nvidia-powerd and the
+firmware own it on a laptop, so it can move between polls without an apply. The clock cap is
+the one legion-powerctl set and read back (`gpu_set.clock_max_mhz`), not a live read: no
+known nvidia-smi query field reports an active clock lock, so the record is the only thing that
+knows one is held. A cap a profile asked for but the apply skipped never reaches that record,
+so it is never named as running. An asleep GPU is not read, and the line says `NVIDIA GPU
+asleep, not read`; an awake GPU without a number says `GPU limit unreadable`. With no NVIDIA
+GPU the tooltip is empty and the spoken text is exactly the CPU one. The GUI never runs a GPU
+tool itself: everything it shows comes from the `status --json` poll.
+
+Advanced also holds the two optional GPU limits, `GPU power limit (W)` and `GPU clock cap
+(MHz)`. Each is a field whose one choice is `Leave as is`, which keeps the GPU untouched; any
+other text is a whole number, and Advanced opens by itself for a profile that sets either one.
+A caption under them, which is also each field's accessible
+description, gives the driver range when the GPU reported one, says when the driver does not
+allow a change (apply then skips it with a warning, so that is not a problem), and says when
+the range is unknown because there is no GPU, it is asleep or it could not be read. A value
+outside a known range is a problem like any other and blocks saving and applying; the clock
+cap has no known floor here, so the CLI checks the lowest supported clock when it applies.
+Every configure the GUI sends carries both GPU values, so a GPU limit written by hand survives
+any edit, pin or Go back.
+
 The editor measures against the same record. Each bar carries the running limits as small
 ticks under its track, so the distance between a stop and its tick is exactly what an Apply
 would change; editing moves the stops and never the ticks, which follow only the next status

@@ -83,7 +83,7 @@ length ceiling below.
 | `goback.py` | the Go back offer as data: which profile was displaced, which boot profile to restore, the order of the steps that undo an apply, and the `Steps` hooks a privileged run fires in order. Builds no argv and has no Qt |
 | `editor.py` | the form for one profile - reads and writes the widgets, validates, and shows an unreadable profile without arming anything |
 | `editor_column.py` | the frame around the form: the profile's title above the scrolling cards, and the problems callout and `Apply now` below them, so neither scrolls away |
-| `advanced.py` | the collapsed disclosure holding boost, EPP and the frequency range |
+| `advanced.py` | the collapsed disclosure holding boost, EPP, the frequency range and the two optional NVIDIA GPU limits, with the caption that says what the driver allows |
 | `envelope.py` | the power instrument: three linked stops on one track, and the temperature ceiling |
 | `tiles.py` | one limit's figure: the frameless spin box in the strip's face, its delta against what runs, its caption and tier swatch |
 | `fields.py` | the widget vocabulary the editor is built from - cards, scale labels, combo boxes, the title aside |
@@ -92,7 +92,8 @@ length ceiling below.
 | `profile_delegate.py` | how one profile row is painted: the running rail, the boot pin, and the pin's hit test |
 | `header.py` | the status strip: what is running now, what applies at boot, the boot-service switch and the checks badge |
 | `strip_widgets.py` | the strip's painted pieces: the switch, the dotted badge and the dot icon |
-| `runstate.py` | `last_apply` read as a state, the deltas that decide whether an apply raises limits, and the service badge. No Qt |
+| `runstate.py` | `last_apply` read as a state, with the GPU facts and the clock cap legion-powerctl recorded setting, the deltas that decide whether an apply raises limits (CPU only), and the service badge. No Qt |
+| `gpu.py` | the NVIDIA GPU as `status --json` reports it: the facts, the profile values and their problems, the editor caption, and the line the strip's tooltip and spoken text add. Runs nothing, imports neither Qt nor `model` |
 | `dialogs.py` | the modal surfaces: the checks dialog, every confirmation, and profile naming |
 | `checks_view.py` | the checks dialog's rows, its summary line, and the report it copies |
 | `reports.py` | the status line and its transient messages |

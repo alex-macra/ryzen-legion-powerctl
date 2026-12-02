@@ -306,6 +306,11 @@ project uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- The GUI edits the two optional NVIDIA GPU limits in Advanced, with the driver's range
+  in a caption and a problem for a value outside it. The running strip keeps its four CPU
+  figures; its tooltip and spoken text add the live GPU power limit and the clock cap
+  legion-powerctl recorded setting. Everything comes from the `status --json` poll and
+  goes through `configure`; the GUI runs no GPU tool.
 - `docs/FIELD-TEST.md`, the owner's checklist for walking the Legion through every claim
   the headless suite cannot observe: the pacman install, real polkit prompts, the GUI on
   KDE Plasma and GNOME, contrast and Orca, `legion-powerbench`, NVIDIA GPU control,

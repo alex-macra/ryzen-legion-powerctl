@@ -248,6 +248,8 @@ class MainWindowTest(OffscreenGuiTest):
         self.assertIn("broken", self.editor.problems_label.text())
         self.assertFalse(self.editor.apply_button.isEnabled())
         self.assertFalse(self.editor.stapm_spin.isEnabled())
+        for edit in self.editor.advanced.gpu_edits:
+            self.assertFalse(edit.isEnabled(), "a GPU field stayed editable on an unreadable profile")
         self.assertFalse(
             self.sidebar.delete_button.isEnabled(),
             "Delete sits in the sidebar but acts on what the editor has open",
@@ -1011,6 +1013,20 @@ class MainWindowTest(OffscreenGuiTest):
                 theme.severity_color(dark, chip.property("severity")).name(),
                 chip.styleSheet(),
             )
+
+    def test_a_palette_change_restyles_the_gpu_caption_like_the_field_labels(self):
+        from legion_powerctl_gui import fields
+        from PySide6.QtGui import QColor, QPalette
+
+        caption = self.editor.advanced.gpu_caption
+        before = caption.styleSheet()
+        dark = QPalette(self.window.palette())
+        dark.setColor(QPalette.ColorRole.Base, QColor("#000000"))
+        dark.setColor(QPalette.ColorRole.Text, QColor("#ffffff"))
+        self.window.setPalette(dark)
+        self.app.processEvents()
+        self.assertNotEqual(caption.styleSheet(), before, "the caption kept the old colour")
+        self.assertEqual(caption.styleSheet(), fields.label_style(self.window.palette()))
 
     def test_refresh_timer_is_armed(self):
         self.assertTrue(self.window._refresh_timer.isActive())
@@ -3572,6 +3588,215 @@ class LongBootNameVariantTest(VariantFixtureTest):
         used.setText("(same)")
         used.setText("")
         self.assertEqual(fresh.sizeHint(), used.sizeHint(), "an emptied label and a new one size apart")
+
+
+CPU_TILES = [
+    ("70", "W", "SUSTAINED"), ("75", "W", "SLOW PPT"), ("85", "W", "FAST PPT"), ("72", "°C", "CEILING"),
+]
+CPU_SPOKEN = "Running now: balanced-plus, 70/75/85 W, 72 C cap, confirmed"
+GPU_RANGE = (
+    "GPU power limit: driver range 5-175 W, default 80 W.\n"
+    "GPU clock cap: up to 3090 MHz; the CLI checks the lowest supported clock when it applies."
+)
+GPU_ARGV = "--gpu-power-limit 120 --gpu-clock-max 2100"
+GPU_SET = {
+    "power_limit_w": 120, "clock_max_mhz": 2100, "bus_id": "00000000:01:00.0",
+    "set_at": "2026-12-01T10:00:00+02:00",
+}
+
+
+class GpuVariantTest(GoBackVariantTest):
+    def mutate(self, document):
+        document["gpu_set"] = dict(GPU_SET)
+        quiet = next(entry for entry in document["profiles"] if entry["name"] == "quiet")
+        quiet.update(gpu_power_limit_w=120, gpu_clock_max_mhz=2100)
+
+    def configures(self) -> list:
+        return [
+            line for line in Path(self.log.name).read_text().splitlines()
+            if line.startswith("configure")
+        ]
+
+    def type_gpu(self, power: str, clock: str) -> None:
+        advanced = self.window.editor.advanced
+        advanced.gpu_power_edit.setCurrentText(power)
+        advanced.gpu_clock_edit.setCurrentText(clock)
+        self.window.editor._on_edited()
+
+    def test_gpu_the_strip_keeps_four_figures_and_names_the_gpu_in_its_tooltip_and_spoken_text(self):
+        header = self.window.header
+        self.window.resize(960, 620)
+        self.window.show()
+        self.app.processEvents()
+        readout = header.envelope_label
+        self.assertEqual(readout.tiles, CPU_TILES, "the GPU added a figure to the strip")
+        self.assertEqual(readout.toolTip(), "GPU limit 175 W, GPU clock cap 2100 MHz")
+        self.assertEqual(
+            self.accessible_name(header.running_label),
+            f"{CPU_SPOKEN}; GPU limit 175 W, GPU clock cap 2100 MHz",
+        )
+        self.assertTrue(self.strip_is_one_row())
+        self.assert_nothing_in_the_strip_is_cut()
+
+    def test_gpu_the_editor_shows_the_driver_range_and_refuses_a_value_outside_it(self):
+        editor = self.window.editor
+        advanced = editor.advanced
+        self.assertEqual(editor.current_name, "balanced-plus")
+        self.assertEqual(advanced.button.text(), "Advanced (boost, EPP, frequency range)")
+        self.assertEqual(advanced.gpu_power_edit.currentText(), "Leave as is")
+        self.assertEqual(advanced.gpu_caption.text(), GPU_RANGE)
+        self.assertFalse(advanced.gpu_caption.isHidden(), "the driver range is never shown")
+        for edit in advanced.gpu_edits:
+            self.assertEqual(edit.accessibleDescription(), GPU_RANGE)
+        for power, clock, problem in (
+            ("176", "", "GPU power limit must be 5-175 W, the driver's range."),
+            ("", "3091", "GPU clock cap must be at most 3090 MHz, the driver's design maximum."),
+            ("0", "", "GPU power limit must be a whole number of watts, or Leave as is."),
+            ("", "fast", "GPU clock cap must be a whole number of MHz, or Leave as is."),
+        ):
+            self.type_gpu(power, clock)
+            with self.subTest(power=power, clock=clock):
+                self.assertEqual(editor.problems_label.text(), f"Problem: {problem}")
+                self.assertFalse(editor.apply_button.isEnabled())
+                self.window.profile_actions.apply()
+                self.window.profile_actions.save()
+                self.settle(3)
+                self.assertEqual(self.configures(), [], "a value the editor refused was written")
+        self.type_gpu("120", "2100")
+        self.assertEqual(editor.problems_label.text(), "")
+        self.assertTrue(editor.apply_button.isEnabled())
+        editor.apply_button.click()
+        self.assertTrue(wait_until(self.app, lambda: self.configures()))
+        self.assertIn(GPU_ARGV + " --select --apply", self.configures()[0])
+
+    def test_gpu_leave_as_is_sends_both_flags_empty(self):
+        editor = self.window.editor
+        self.type_gpu("Leave as is", " ")
+        self.assertEqual((editor.collect().gpu_power_limit, editor.collect().gpu_clock_max), ("", ""))
+        editor.stapm_spin.setValue(55)
+        editor.apply_button.click()
+        self.assertTrue(wait_until(self.app, lambda: self.configures()))
+        self.assertIn("--gpu-power-limit  --gpu-clock-max  --select --apply", self.configures()[0])
+
+    def test_gpu_a_hand_written_value_opens_advanced_and_survives_a_pin(self):
+        editor = self.window.editor
+        self.select_row("performance-capped")
+        self.assertFalse(editor.advanced.button.isChecked(), "a profile using nothing opened Advanced")
+        self.select_row("quiet")
+        self.assertTrue(editor.advanced.button.isChecked(), "the profile's GPU values stayed hidden")
+        self.assertEqual(editor.advanced.gpu_power_edit.currentText(), "120")
+        self.assertEqual(editor.advanced.gpu_clock_edit.currentText(), "2100")
+        editor.stapm_spin.setValue(40)
+        editor._on_edited()
+        self.actions.pin_boot("quiet")
+        self.assertTrue(wait_until(self.app, lambda: self.configures()))
+        line = self.configures()[0]
+        self.assertTrue(line.startswith("configure quiet --stapm 40"), line)
+        self.assertIn(GPU_ARGV + " --select", line)
+
+    def test_gpu_a_hand_written_value_survives_an_apply_and_go_back(self):
+        self.apply_profile("quiet")
+        self.assertIn(GPU_ARGV + " --select --apply", self.configures()[0])
+        self.offer.click()
+        self.assertTrue(wait_until(self.app, lambda: len(self.privileged()) >= 2))
+        self.assertTrue(wait_until(self.app, lambda: not self.actions.busy))
+        self.assertEqual(self.privileged(), ["configure quiet", "select balanced-plus --apply"])
+        self.assertEqual(len(self.configures()), 1, "Go back rewrote a profile")
+
+
+class GpuOutOfRangeVariantTest(VariantFixtureTest):
+    select_row = GoBackVariantTest.select_row
+    PROBLEM = "Problem: GPU power limit must be 5-175 W, the driver's range."
+
+    def mutate(self, document):
+        quiet = next(entry for entry in document["profiles"] if entry["name"] == "quiet")
+        quiet.update(gpu_power_limit_w=300)
+
+    def poll_with_gpu(self, **changes) -> None:
+        document = json.loads(Path(self.fixture.name).read_text())
+        document["gpu"].update(changes)
+        Path(self.fixture.name).write_text(json.dumps(document))
+        count = self.window.refresh_count
+        self.window.refresh()
+        self.assertTrue(wait_until(self.app, lambda: self.window.refresh_count > count))
+
+    def assert_refused(self, refused: bool) -> None:
+        editor = self.window.editor
+        self.assertEqual(editor.problems_label.text(), self.PROBLEM if refused else "")
+        self.assertEqual(editor.problems_label.isHidden(), not refused)
+        self.assertEqual(editor.apply_button.isEnabled(), not refused)
+
+    def test_gpu_a_loaded_value_outside_the_range_says_why_apply_is_off(self):
+        from legion_powerctl_gui import a11y
+
+        with unittest.mock.patch.object(a11y, "announce") as announce:
+            self.select_row("quiet")
+        self.assertEqual(self.window.editor.current_name, "quiet")
+        self.assert_refused(True)
+        announce.assert_called_with(self.window.editor.problems_label, self.PROBLEM)
+
+    def test_gpu_a_poll_that_finds_the_gpu_asleep_or_awake_again_redraws_the_problem(self):
+        editor = self.window.editor
+        editor.advanced.gpu_power_edit.setCurrentText("200")
+        editor._on_edited()
+        self.assert_refused(True)
+        self.poll_with_gpu(state="asleep", min_power_limit_w=None, max_power_limit_w=None)
+        self.assertEqual(editor.advanced.gpu_power_edit.currentText(), "200")
+        self.assert_refused(False)
+        self.poll_with_gpu(state="active", min_power_limit_w=5.0, max_power_limit_w=175.0)
+        self.assert_refused(True)
+
+
+class NoGpuVariantTest(VariantFixtureTest):
+    def mutate(self, document):
+        del document["gpu"], document["gpu_set"]
+
+    def test_gpu_absent_leaves_every_strip_string_as_it_was(self):
+        header = self.window.header
+        self.assertIsNone(self.window.status.gpu)
+        self.assertEqual(header.envelope_label.tiles, CPU_TILES)
+        self.assertEqual(header.envelope_label.toolTip(), "")
+        self.assertEqual(self.accessible_name(header.running_label), CPU_SPOKEN)
+        self.assertEqual(
+            self.window.editor.advanced.gpu_caption.text(),
+            "No NVIDIA GPU reported; GPU values stay in the profile and are skipped at apply.",
+        )
+        self.assertFalse(self.window.editor.advanced.gpu_caption.isHidden())
+
+
+class NullGpuVariantTest(NoGpuVariantTest):
+    def mutate(self, document):
+        document["gpu"] = None
+        document["gpu_set"] = dict(GPU_SET)
+
+
+class AsleepGpuVariantTest(VariantFixtureTest):
+    def mutate(self, document):
+        document["gpu"].update(
+            state="asleep", runtime_status="suspended", **{
+                key: None for key, value in document["gpu"].items()
+                if isinstance(value, (int, float)) or key.endswith("_control")
+            },
+        )
+        document["gpu_set"] = dict(GPU_SET)
+
+    def test_gpu_asleep_is_not_read_shows_no_figure_and_checks_no_range(self):
+        header = self.window.header
+        editor = self.window.editor
+        self.assertEqual(header.envelope_label.tiles, CPU_TILES)
+        self.assertEqual(header.envelope_label.toolTip(), "NVIDIA GPU asleep, not read")
+        self.assertEqual(
+            self.accessible_name(header.running_label), f"{CPU_SPOKEN}; NVIDIA GPU asleep, not read"
+        )
+        self.assertEqual(
+            editor.advanced.gpu_caption.text(),
+            "The NVIDIA GPU is asleep, so its range was not read; the CLI checks it when it applies.",
+        )
+        self.assertFalse(editor.advanced.gpu_caption.isHidden())
+        editor.advanced.gpu_power_edit.setCurrentText("999")
+        editor._on_edited()
+        self.assertEqual(editor.problems(), [], "a range nobody read refused a value")
+        self.assertTrue(editor.apply_button.isEnabled())
 
 
 if __name__ == "__main__":

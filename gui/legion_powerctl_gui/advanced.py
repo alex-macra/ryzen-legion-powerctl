@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QPalette
-from PySide6.QtWidgets import QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QLabel, QToolButton, QVBoxLayout, QWidget
 
-from . import fields, model, styles, theme
+from . import fields, gpu, model, styles, theme
 
 FIELD_NAMES = ("boost", "epp", "min_freq_mhz", "max_freq_mhz")
+GPU_FIELD_NAMES = ("gpu_power_limit", "gpu_clock_max")
 BORDER = 1
 RING = 2
 ARROW_INSET = 8
@@ -67,10 +68,22 @@ class AdvancedFields(QWidget):
         self.max_freq_edit = self._combo(("stock", "unchanged"), editable=True)
         fields.add_row(form, "Minimum frequency (MHz)", self.min_freq_edit)
         fields.add_row(form, "Maximum frequency (MHz)", self.max_freq_edit)
+        self.gpu_power_edit = self._gpu_combo()
+        self.gpu_clock_edit = self._gpu_combo()
+        fields.add_row(form, "GPU power limit (W)", self.gpu_power_edit)
+        fields.add_row(form, "GPU clock cap (MHz)", self.gpu_clock_edit)
+        self.gpu_caption = QLabel("")
+        self.gpu_caption.setWordWrap(True)
+        self.gpu_caption.setFont(theme.font("caption"))
+        self.gpu_caption.setVisible(False)
+        form.addRow(self.gpu_caption)
         column.addWidget(self.panel)
 
+        self.facts: gpu.Facts | None = None
+        self.gpu_edits = [self.gpu_power_edit, self.gpu_clock_edit]
         self.combos = [
-            self.boost_combo, self.epp_combo, self.min_freq_edit, self.max_freq_edit
+            self.boost_combo, self.epp_combo, self.min_freq_edit, self.max_freq_edit,
+            *self.gpu_edits,
         ]
         self.restyle(self.palette())
 
@@ -79,8 +92,11 @@ class AdvancedFields(QWidget):
         fields.set_combo_value(self.epp_combo, profile.epp)
         fields.set_combo_value(self.min_freq_edit, profile.min_freq_mhz)
         fields.set_combo_value(self.max_freq_edit, profile.max_freq_mhz)
+        for edit, name in zip(self.gpu_edits, GPU_FIELD_NAMES):
+            fields.set_combo_value(edit, getattr(profile, name))
         self.button.setChecked(
             any(getattr(profile, name) != "unchanged" for name in FIELD_NAMES)
+            or any(getattr(profile, name) for name in GPU_FIELD_NAMES)
         )
 
     def values(self) -> dict[str, str]:
@@ -89,7 +105,20 @@ class AdvancedFields(QWidget):
             "epp": fields.combo_value(self.epp_combo),
             "min_freq_mhz": fields.combo_value(self.min_freq_edit),
             "max_freq_mhz": fields.combo_value(self.max_freq_edit),
+            "gpu_power_limit": gpu.entered(self.gpu_power_edit.currentText()),
+            "gpu_clock_max": gpu.entered(self.gpu_clock_edit.currentText()),
         }
+
+    def set_gpu(self, facts: gpu.Facts | None) -> None:
+        self.facts = facts
+        text = gpu.caption(facts)
+        self.gpu_caption.setText(text)
+        self.gpu_caption.setVisible(True)
+        for edit in self.gpu_edits:
+            edit.setAccessibleDescription(text)
+
+    def problems(self, profile: model.Profile) -> list[str]:
+        return model.validate_profile(profile) + gpu.range_problems(profile, self.facts)
 
     def set_enabled(self, enabled: bool) -> None:
         self.button.setEnabled(enabled)
@@ -98,12 +127,18 @@ class AdvancedFields(QWidget):
 
     def restyle(self, palette: QPalette) -> None:
         self.setStyleSheet(f"{styles.surface_style(palette)} {disclosure_style(palette)}")
+        self.gpu_caption.setStyleSheet(fields.label_style(palette))
 
     def _combo(self, values: tuple[str, ...], editable: bool = False):
         box = fields.combo(values, editable)
         box.activated.connect(self.edited)
         if editable:
             box.editTextChanged.connect(self.edited)
+        return box
+
+    def _gpu_combo(self):
+        box = self._combo((), editable=True)
+        box.addItem(gpu.LEAVE, "")
         return box
 
     def _on_toggled(self, open_: bool) -> None:

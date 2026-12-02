@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from legion_powerctl_gui import model, runstate
+from legion_powerctl_gui import gpu, model, runstate
 
 REPO = Path(__file__).resolve().parents[2]
 CLI = REPO / "bin" / "legion-powerctl"
@@ -188,12 +188,10 @@ class CliContractTest(unittest.TestCase):
                 "MAX_FREQ_MHZ": draft.max_freq_mhz,
                 "BOOST": draft.boost,
                 "EPP": draft.epp,
+                "GPU_POWER_LIMIT": draft.gpu_power_limit,
+                "GPU_CLOCK_MAX": draft.gpu_clock_max,
             },
-            {
-                key: value
-                for key, value in cli_defaults.items()
-                if key != "PROFILE_DESCRIPTION" and not key.startswith("GPU_")
-            },
+            {key: value for key, value in cli_defaults.items() if key != "PROFILE_DESCRIPTION"},
         )
 
     def test_the_balanced_plus_ceiling_is_the_cli_ceiling(self):
@@ -238,6 +236,76 @@ class CliContractTest(unittest.TestCase):
             status.active_profile, "balanced-plus",
             "configure without --select changed which profile boots",
         )
+
+    def test_the_gpu_values_the_gui_sends_round_trip_and_empty_clears_them(self):
+        profile = model.Profile(
+            name="gpu-gui", stapm_w=48, slow_w=52, fast_w=61, temp_c=79,
+            gpu_power_limit="120", gpu_clock_max="2100",
+        )
+        proc = self.run_cli(*model.build_configure_args(profile))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        status = model.parse_status(self.run_cli("status", "--json").stdout)
+        self.assertEqual(next(p for p in status.profiles if p.name == "gpu-gui"), profile)
+        written = (self.profiles / "gpu-gui.conf").read_text().splitlines()
+        self.assertIn("GPU_POWER_LIMIT=120", written)
+        self.assertIn("GPU_CLOCK_MAX=2100", written)
+
+        cleared = dataclasses.replace(profile, gpu_power_limit="", gpu_clock_max="")
+        proc = self.run_cli(*model.build_configure_args(cleared))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        status = model.parse_status(self.run_cli("status", "--json").stdout)
+        self.assertEqual(next(p for p in status.profiles if p.name == "gpu-gui"), cleared)
+        written = (self.profiles / "gpu-gui.conf").read_text()
+        self.assertNotRegex(written, r"(?m)^GPU_POWER_LIMIT=.")
+        self.assertNotRegex(written, r"(?m)^GPU_CLOCK_MAX=.")
+
+    def test_the_real_gpu_numbers_reach_the_gui_as_the_fake_driver_reports_them(self):
+        proc = self.run_cli("status", "--json", extra_env={
+            "LEGION_FAKE_GPU_LIMIT_W": "87.5", "LEGION_FAKE_GPU_DEFAULT_W": "60.00",
+            "LEGION_FAKE_GPU_MIN_W": "10.00", "LEGION_FAKE_GPU_MAX_W": "150.00",
+            "LEGION_FAKE_GPU_MAX_CLOCK_MHZ": "2850",
+        })
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        facts = model.parse_status(proc.stdout).gpu
+        self.assertEqual(facts.state, "active")
+        self.assertEqual(
+            (facts.limit_w, facts.default_w, facts.min_w, facts.max_w, facts.max_clock_mhz),
+            (87.5, 60.0, 10.0, 150.0, 2850.0),
+        )
+        self.assertEqual(gpu.fragment(facts, None), "GPU limit 87.5 W")
+
+        proc = self.run_cli("status", "--json", extra_env={
+            "LEGION_FAKE_GPU_POWER_MANAGEMENT": "[Not Supported]",
+            "LEGION_FAKE_GPU_MAX_CLOCK_MHZ": "[N/A]",
+        })
+        facts = model.parse_status(proc.stdout).gpu
+        self.assertIs(facts.power_settable, False)
+        self.assertIsNone(facts.max_clock_mhz)
+
+    def test_an_applied_cap_reaches_the_spoken_strip_from_the_set_record(self):
+        proc = self.run_cli(*model.build_configure_args(
+            model.Profile(name="capped", gpu_power_limit="120", gpu_clock_max="2100"),
+            apply_now=True,
+        ))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        state = runstate.run_state(model.parse_status(self.run_cli("status", "--json").stdout))
+        self.assertEqual(state.gpu_cap_mhz, 2100.0)
+        self.assertEqual(state.gpu.power_settable, True)
+        self.assertEqual(
+            gpu.fragment(state.gpu, state.gpu_cap_mhz), "GPU limit 120 W, GPU clock cap 2100 MHz"
+        )
+
+    def test_an_asleep_gpu_is_not_woken_by_the_status_poll(self):
+        pci = Path(self.env["LEGION_POWERCTL_PCI_ROOT"]) / "0000:01:00.0" / "power"
+        (pci / "runtime_status").write_text("suspended")
+        calls = Path(self.env["LEGION_FAKE_NVIDIA_SMI_CALLS"])
+        calls.write_text("")
+        proc = self.run_cli("status", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(calls.read_text(), "", "status --json ran nvidia-smi on an asleep GPU")
+        status = model.parse_status(proc.stdout)
+        self.assertEqual(status.gpu.state, "asleep")
+        self.assertEqual(gpu.fragment(status.gpu, None), "NVIDIA GPU asleep, not read")
 
     def test_the_select_and_delete_argv_the_gui_builds_are_accepted_by_the_cli(self):
         self.assertEqual(self.run_cli(*model.build_select_args("quiet")).returncode, 0)
