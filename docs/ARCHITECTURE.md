@@ -6,6 +6,8 @@
 - `/etc/legion-powerctl/config.conf`: selected boot profile
 - `/etc/legion-powerctl/profiles.d/*.conf`: user-editable profiles
 - `/usr/lib/systemd/system/legion-powerctl.service`: one-shot boot application
+- `/usr/lib/systemd/system/legion-powerctl-reapply@.service`: one-shot reapply of the boot profile after an event, `apply --event %i`, with the boot unit's hardening; only its `resume` instance is ever enabled, into the four sleep targets
+- `/usr/lib/udev/rules.d/85-legion-powerctl.rules`: starts `legion-powerctl-reapply@ac.service` with `systemctl --no-block` on a `change` of a `Mains` power supply, and nothing else
 - `/run/legion-powerctl/last-apply.env`: volatile record of the most recent successful application
 - `/run/legion-powerctl/live-limits.env`: what the last root `status` read back from the SMU for that apply - in force, reverted, not in force or partly read - so an unprivileged `status`, and so the GUI, can report it while it belongs to the current apply; written only into an existing state directory
 - `/run/legion-powerctl/power-v2.lock`: the power-operation lock, mode 0600 and never unlinked; an older version's `power.lock` is ignored
@@ -129,6 +131,16 @@ The power-profile request is nonfatal because desktop implementations differ. Mi
 ## Persistence model
 
 RyzenAdj writes volatile hardware state. Persistence is implemented by reapplying the selected profile once during startup through a systemd `Type=oneshot` unit. No timer is installed.
+
+An owner can opt in to one more apply after each resume and each AC adapter change with
+`enable --reapply-on resume,ac`, which sets `REAPPLY_ON=` in `config.conf`. Both triggers
+are installed and inert: systemd starts the `resume` instance of the reapply template after
+a sleep target, udev starts its `ac` instance, and `apply --event` decides at event time,
+applying nothing unless `REAPPLY_ON` names the event and the boot unit is `enabled`. The
+event apply is the boot apply, through the same `ACTIVE_PROFILE` lookup and fallbacks;
+it differs only in its info line, `TRIGGER=` in the record and a 30 s wait for the power
+lock, so a resume and an AC change that arrive together run one after the other. Every
+other command still refuses a held lock at once. There is no daemon, delay, retry or poll.
 
 ## Security model
 

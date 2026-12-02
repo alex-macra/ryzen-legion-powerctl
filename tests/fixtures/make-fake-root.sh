@@ -490,14 +490,32 @@ if [[ -n "$unit_state" && ( "${1:-}" == is-enabled || "${1:-}" == is-active ) ]]
     [[ "$unit_state" == active ]]
     exit
 fi
+# A reapply unit is enabled while a file of its name is in LEGION_FAKE_UNITS_DIR; enable
+# and disable create and remove it, unless LEGION_FAKE_REAPPLY_UNIT_FAILS makes them fail.
+units="${LEGION_FAKE_UNITS_DIR:-}"
 case "${1:-}" in
-    is-enabled) printf 'enabled\n' ;;
+    is-enabled)
+        if [[ "${2:-}" == *-reapply@* ]]; then
+            [[ -n "$units" && -e "$units/$2" ]] || { printf 'disabled\n'; exit 1; }
+            printf 'enabled\n'
+            exit 0
+        fi
+        printf '%s\n' "${LEGION_FAKE_SERVICE_ENABLED:-enabled}"
+        [[ "${LEGION_FAKE_SERVICE_ENABLED:-enabled}" == enabled ]]
+        ;;
     is-active)
         printf '%s\n' "${LEGION_FAKE_SERVICE_ACTIVE:-active}"
         [[ "${LEGION_FAKE_SERVICE_ACTIVE:-active}" == active ]]
         ;;
     *)
         printf 'systemctl %s\n' "$*" >> "${LEGION_TEST_LOG:?}"
+        if [[ ( "${1:-}" == enable || "${1:-}" == disable ) && "${2:-}" == *-reapply@* ]]; then
+            [[ -z "${LEGION_FAKE_REAPPLY_UNIT_FAILS:-}" ]] || exit 1
+            if [[ -n "$units" ]]; then
+                mkdir -p "$units"
+                if [[ "$1" == enable ]]; then : > "$units/$2"; else rm -f "$units/$2"; fi
+            fi
+        fi
         [[ "${1:-}" != restart || -z "${LEGION_FAKE_RESTART_FAILS:-}" ]] || exit 1
         # LEGION_FAKE_RESTART_APPLIES names the CLI the restarted unit would run.
         [[ "${1:-}" != restart || -z "${LEGION_FAKE_RESTART_APPLIES:-}" ]] \
@@ -506,6 +524,11 @@ case "${1:-}" in
 esac
 EOF_FAKE
 chmod +x "$FAKEBIN"/*
+
+UNITS="$FAKE_ROOT/systemd-units"
+UDEV_RULE="$FAKE_ROOT/usr/lib/udev/rules.d/85-legion-powerctl.rules"
+mkdir -p "${UDEV_RULE%/*}"
+cp "$FIXTURE_REPO/udev/85-legion-powerctl.rules" "$UDEV_RULE"
 
 FAKE_ENV=(
     LEGION_POWERCTL_TESTING=1
@@ -534,7 +557,9 @@ FAKE_ENV=(
     LEGION_POWERCTL_POWERPROFILESCTL_BIN="$FAKEBIN/powerprofilesctl"
     LEGION_POWERCTL_SYSTEMCTL_BIN="$FAKEBIN/systemctl"
     LEGION_POWERCTL_NVIDIA_SMI_BIN="$FAKEBIN/nvidia-smi"
+    LEGION_POWERCTL_UDEV_RULE="$UDEV_RULE"
     LEGION_TEST_LOG="$LOG"
+    LEGION_FAKE_UNITS_DIR="$UNITS"
     LEGION_FAKE_RYZENADJ_STATE="$RYZENADJ_STATE"
     LEGION_FAKE_NVIDIA_STATE="$FAKE_ROOT/nvidia-state"
     LEGION_FAKE_NVIDIA_SMI_CALLS="$FAKE_ROOT/nvidia-smi.calls"

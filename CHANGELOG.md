@@ -306,6 +306,19 @@ project uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Opt-in reapply after resume and AC adapter changes:
+  `sudo legion-powerctl enable --reapply-on resume,ac` (or `resume`, `ac`, `none`) writes
+  `REAPPLY_ON=` to `config.conf`, after the boot service is enabled, active and reads back
+  no wrong limits, and enables only `legion-powerctl-reapply@resume.service`. The new
+  template unit and the udev rule `85-legion-powerctl.rules`, which starts the `ac`
+  instance on a `Mains` supply change, are always installed and stay inert until then:
+  `apply --event resume|ac` applies nothing unless `REAPPLY_ON` names the event and
+  `legion-powerctl.service` is enabled, so `disable`, which also clears `REAPPLY_ON`,
+  `systemctl disable` and `systemd.mask=` stop it too. An event apply is the boot apply
+  with a 30 s wait for the power lock; no daemon, timer, delay or retry. `last-apply.env`
+  gains `TRIGGER=boot|resume|ac|manual` (`last_apply.trigger` in JSON), `status` a
+  `Reapply on:` line and `status --json` a `reapply_on` list after `service` (schema 1,
+  additive), and `doctor` a last `Reapply` row that warns but never fails.
 - Profiles can cap the NVIDIA GPU with two optional keys, `GPU_POWER_LIMIT` (whole
   watts) and `GPU_CLOCK_MAX` (whole MHz), set with `configure --gpu-power-limit` and
   `--gpu-clock-max`; empty leaves the GPU untouched, and every shipped profile leaves

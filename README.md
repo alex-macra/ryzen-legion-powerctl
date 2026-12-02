@@ -44,7 +44,9 @@ legion-powerbench doctor                            # what telemetry this machin
 - The STAPM sustained package-power limit, the slow and fast PPT limits, and the Tctl temperature ceiling
 - Optionally the `powerprofilesctl` policy, the CPUFreq range, CPU boost, and the AMD P-State EPP preference
 - Optionally an NVIDIA GPU power limit and graphics clock cap, set only through `nvidia-smi` and only within the range the driver reports
-- Boot persistence, as a single systemd one-shot with no daemon and no timer
+- Boot persistence, as a single systemd one-shot with no daemon and no timer, and, only after
+  `sudo legion-powerctl enable --reapply-on resume,ac`, one reapply of the boot profile after
+  each resume and each AC adapter change
 
 It does not undervolt, overclock, set a GPU limit outside the range the NVIDIA driver reports, apply GPU voltage or clock offsets, change NVIDIA persistence mode, write the Lenovo cTGP or PPAB firmware attributes, flash a VBIOS, write Lenovo EC fan tables, or poll in the background.
 

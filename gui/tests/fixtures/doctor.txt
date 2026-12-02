@@ -21,5 +21,6 @@ OK    GPU-mode                 hybrid: the internal panel is driven by the AMD G
 OK    GPU-firmware             lenovo-wmi-gamezone loaded; lenovo-wmi-other: 3 attributes, none for the GPU; read only
 OK    GPU-limits               untouched: the active profile sets no GPU limit
 OK    systemd                  /usr/bin/systemctl
+OK    Reapply                  off
 
 Doctor result: 0 failure(s), 3 warning(s).

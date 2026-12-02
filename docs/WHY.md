@@ -81,5 +81,7 @@ or clock offsets, no Lenovo cTGP or PPAB writes, no persistence-mode changes, no
 changes, and no resident daemon or periodic enforcement. Those carry different risk and
 support characteristics and should not hide behind a generic CPU-limit profile.
 
-A suspend and resume reapply hook is a plausible future feature, but only as an
-explicit opt-in. Boot-time one-shot persistence stays the default.
+A reapply after resume and after an AC adapter change now ships, but only as an explicit
+opt-in, `enable --reapply-on resume,ac`: one apply per event, started by systemd and udev,
+with no resident process, timer, delay or retry. Boot-time one-shot persistence stays the
+default, and nothing enforces the limits periodically.

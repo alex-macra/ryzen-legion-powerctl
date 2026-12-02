@@ -46,6 +46,9 @@ readonly PYTHON_BIN="${LEGION_POWERCTL_PYTHON_BIN:-python3}"
 readonly BOOT_ID_PATH="${LEGION_POWERCTL_BOOT_ID_PATH:-/proc/sys/kernel/random/boot_id}"
 readonly MIN_RYZENADJ_VERSION="${LEGION_POWERCTL_MIN_RYZENADJ_VERSION:-0.19.0}"
 readonly SERVICE_NAME="${LEGION_POWERCTL_SERVICE_NAME:-legion-powerctl.service}"
+readonly REAPPLY_RESUME_UNIT=legion-powerctl-reapply@resume.service
+readonly UDEV_RULE="${LEGION_POWERCTL_UDEV_RULE:-/usr/lib/udev/rules.d/85-legion-powerctl.rules}"
+readonly EVENT_LOCK_WAIT_S="${LEGION_POWERCTL_EVENT_LOCK_WAIT_S:-30}"
 readonly TESTING="${LEGION_POWERCTL_TESTING:-0}"
 readonly DRY_RUN_DEFAULT="${LEGION_POWERCTL_DRY_RUN:-0}"
 readonly MIN_POWER_W="${LEGION_POWERCTL_MIN_POWER_W:-5}"
@@ -67,9 +70,11 @@ readonly -a PROFILE_KEYS=(
 readonly -a STOCK_LIMIT_KEYS=(STAPM_W SLOW_W FAST_W TEMP_C)
 
 readonly -a LAST_APPLY_KEYS=(
-    PROFILE RESULT VERIFIED BOOST_APPLIED GPU_POWER_APPLIED GPU_CLOCK_APPLIED
+    PROFILE RESULT VERIFIED BOOST_APPLIED GPU_POWER_APPLIED GPU_CLOCK_APPLIED TRIGGER
     "${PROFILE_KEYS[@]}" APPLIED_AT
 )
+
+readonly -a REAPPLY_EVENTS=(resume ac)
 
 readonly -a LIVE_LIMITS_KEYS=(PROFILE APPLIED_AT STATE DETAIL CHECKED_AT)
 readonly -a LIVE_RECORD_STATES=(in_force reverted not_in_force partly_read)
@@ -116,6 +121,7 @@ legion-powerctl - configurable Ryzen CPU limits for Lenovo Legion laptops
 
 Usage:
   legion-powerctl apply [PROFILE] [--dry-run] [--boot]
+  legion-powerctl apply --event resume|ac [--dry-run]
   legion-powerctl configure PROFILE [OPTIONS]
   legion-powerctl wizard [PROFILE]
   legion-powerctl select PROFILE [--apply]
@@ -125,7 +131,7 @@ Usage:
   legion-powerctl status [--json|--waybar]
   legion-powerctl doctor
   legion-powerctl repair balanced-plus [--dry-run]
-  legion-powerctl enable [--force]
+  legion-powerctl enable [--force] [--reapply-on resume|ac|resume,ac|none]
   legion-powerctl disable
   legion-powerctl restore-frequency [--boost on|off|unchanged] [--dry-run]
   legion-powerctl baseline [--capture|--show]
@@ -161,7 +167,9 @@ Examples:
   sudo systemctl restart legion-powerctl.service
 
 The systemd service is a one-shot boot service. It has no timer and does not
-remain running after the limits are applied.
+remain running after the limits are applied. Resume and AC adapter events
+reapply the boot profile only after an opt-in: 'enable --reapply-on resume,ac'
+sets REAPPLY_ON in config.conf, and 'disable' or '--reapply-on none' clears it.
 
 repair balanced-plus backs up the installed profile and applies 70/75/85 W at
 72 C, balanced mode, stock frequencies, boost on and balance_performance EPP.
@@ -188,6 +196,9 @@ APPLY_SCRATCH_OK=0
 DOCTOR_BEFORE_ENABLE=0
 LOCKLESS_SELECT=0
 LOCK_SKIPPED=0
+LOCK_WAIT_S=""
+LOCK_WAIT_EVENT=""
+LOCK_BUSY_MESSAGE=""
 acquire_mutation_lock() {
     [[ -z "$MUTATION_LOCK_FD" ]] && (( LOCK_SKIPPED == 0 )) || return 0
     [[ -x /usr/bin/flock ]] || die "flock from util-linux is required for power operations."
@@ -206,7 +217,13 @@ acquire_mutation_lock() {
     exec {MUTATION_LOCK_FD}>> "$lock" || die "Could not open the power-operation lock."
     umask "$old_umask"
     chmod 0600 -- "$lock" || die "Could not restrict the power-operation lock."
-    /usr/bin/flock -n "$MUTATION_LOCK_FD" || die "Another power operation is already running. Try again when it finishes."
+    if [[ -n "$LOCK_WAIT_S" ]]; then
+        /usr/bin/flock -w "$LOCK_WAIT_S" "$MUTATION_LOCK_FD" || \
+            die "Another power operation still held the lock after $LOCK_WAIT_S s; the reapply after $LOCK_WAIT_EVENT did not run."
+        return 0
+    fi
+    /usr/bin/flock -n "$MUTATION_LOCK_FD" || \
+        die "${LOCK_BUSY_MESSAGE:-Another power operation is already running. Try again when it finishes.}"
 }
 
 in_list() {
@@ -425,14 +442,16 @@ ensure_config_dirs() {
 
 ACTIVE_PROFILE="balanced"
 CONFIG_NAMES_PROFILE=0
+REAPPLY_ON=""
 RYZENADJ_DRIFT=""
 load_global_config() {
     ACTIVE_PROFILE="balanced"
     CONFIG_NAMES_PROFILE=0
+    REAPPLY_ON=""
     refuse_unsafe_file "$CONFIG_FILE"
     [[ -r "$CONFIG_FILE" ]] || return 0
 
-    local raw line key value lineno=0 seen_line=0
+    local raw line key value lineno=0 seen_line=0 reapply_line=0
     while IFS= read -r raw || [[ -n "$raw" ]]; do
         ((lineno += 1))
         line="$(trim "$raw")"
@@ -447,11 +466,74 @@ load_global_config() {
                 ACTIVE_PROFILE="$value"
                 CONFIG_NAMES_PROFILE=1
                 ;;
+            REAPPLY_ON)
+                (( reapply_line == 0 )) || die "$CONFIG_FILE:$lineno: duplicate key 'REAPPLY_ON' (first set on line $reapply_line)"
+                reapply_line="$lineno"
+                REAPPLY_ON="$(reapply_list "$value")" || \
+                    die "$CONFIG_FILE:$lineno: REAPPLY_ON must be resume, ac, resume,ac or none (got '$value')"
+                ;;
             *) die "$CONFIG_FILE:$lineno: unknown key '$key'" ;;
         esac
     done < "$CONFIG_FILE"
 
     valid_profile_name "$ACTIVE_PROFILE" || die "$CONFIG_FILE: invalid ACTIVE_PROFILE '$ACTIVE_PROFILE'"
+}
+
+# Prints LIST in its stored form: the named events in REAPPLY_EVENTS order, joined by
+# commas, or nothing for empty and none. Fails on any other token, an empty token, or
+# none beside anything else.
+reapply_list() {
+    local LC_ALL=C list="$1" token event out=""
+    local -A named=()
+    local -a tokens=()
+    list="$(trim "$list")"
+    [[ -n "$list" && "$list" != none ]] || return 0
+    [[ "$list" != *[[:cntrl:]]* && "$list" != *, ]] || return 1
+    IFS=, read -r -a tokens <<<"$list"
+    for token in "${tokens[@]}"; do
+        token="$(trim "$token")"
+        in_list "$token" "${REAPPLY_EVENTS[@]}" || return 1
+        named[$token]=1
+    done
+    for event in "${REAPPLY_EVENTS[@]}"; do
+        [[ -z "${named[$event]:-}" ]] || out+="${out:+,}$event"
+    done
+    printf '%s' "$out"
+}
+
+reapply_names() {
+    [[ ",$1," == *",$2,"* ]]
+}
+
+reapply_text() {
+    local list="${1:-off}"
+    printf '%s' "${list//,/, }"
+}
+
+reapply_json() {
+    local event first=1
+    printf '['
+    for event in "${REAPPLY_EVENTS[@]}"; do
+        reapply_names "$REAPPLY_ON" "$event" || continue
+        (( first == 1 )) || printf ','
+        first=0
+        printf '"%s"' "$event"
+    done
+    printf ']'
+}
+
+# The value of the first REAPPLY_ON line, read line by line rather than through
+# load_global_config so a broken file can still be repaired. Fails when there is none.
+config_reapply_value() {
+    local raw line
+    regular_file "$CONFIG_FILE" && [[ -r "$CONFIG_FILE" ]] || return 1
+    while IFS= read -r raw || [[ -n "$raw" ]]; do
+        line="$(trim "$raw")"
+        [[ "$line" == *=* && "$(trim "${line%%=*}")" == REAPPLY_ON ]] || continue
+        printf '%s' "$(trim "${line#*=}")"
+        return 0
+    done < "$CONFIG_FILE"
+    return 1
 }
 
 set_profile_defaults() {
@@ -620,12 +702,36 @@ atomic_write() {
 }
 
 write_global_config() {
-    local name="$1"
+    local name="$1" old reapply="" content
     ensure_config_dirs
     valid_profile_name "$name" || die "Invalid profile name '$name'."
-    atomic_write 0644 "$CONFIG_FILE" \
-        "$(printf '# Active profile selected by legion-powerctl\nACTIVE_PROFILE=%s\n' "$name")"$'\n' || \
-        die "Could not write $CONFIG_FILE."
+    if old="$(config_reapply_value)" && ! reapply="$(reapply_list "$old")"; then
+        reapply=""
+        warn "Dropped the invalid REAPPLY_ON value '$old' from $CONFIG_FILE; reapply after firmware events is off."
+    fi
+    content="$(printf '# Active profile selected by legion-powerctl\nACTIVE_PROFILE=%s\n' "$name")"$'\n'
+    [[ -z "$reapply" ]] || content+="REAPPLY_ON=$reapply"$'\n'
+    atomic_write 0644 "$CONFIG_FILE" "$content" || die "Could not write $CONFIG_FILE."
+}
+
+# Sets REAPPLY_ON to LIST, or removes it when LIST is empty, keeping every other line as
+# it was. With no config.conf, the new one boots balanced, as an absent one does.
+write_reapply_config() {
+    local list="$1" raw line content=""
+    ensure_config_dirs
+    refuse_unsafe_file "$CONFIG_FILE"
+    if [[ ! -e "$CONFIG_FILE" ]]; then
+        [[ -n "$list" ]] || return 0
+        content="$(printf '# Active profile selected by legion-powerctl\nACTIVE_PROFILE=balanced\n')"$'\n'
+    else
+        while IFS= read -r raw || [[ -n "$raw" ]]; do
+            line="$(trim "$raw")"
+            [[ "$line" == *=* && "$(trim "${line%%=*}")" == REAPPLY_ON ]] && continue
+            content+="$raw"$'\n'
+        done < "$CONFIG_FILE"
+    fi
+    [[ -z "$list" ]] || content+="REAPPLY_ON=$list"$'\n'
+    atomic_write 0644 "$CONFIG_FILE" "$content" || die "Could not write $CONFIG_FILE."
 }
 
 write_profile() {
@@ -1222,6 +1328,7 @@ write_state() {
         printf 'BOOST_APPLIED=%s\n' "${BOOST_APPLIED:-unchanged}"
         printf 'GPU_POWER_APPLIED=%s\n' "${GPU_POWER_APPLIED:-unchanged}"
         printf 'GPU_CLOCK_APPLIED=%s\n' "${GPU_CLOCK_APPLIED:-unchanged}"
+        printf 'TRIGGER=%s\n' "$APPLY_TRIGGER"
         for key in "${PROFILE_KEYS[@]}"; do
             printf '%s=%s\n' "$key" "${!key}"
         done
@@ -1229,12 +1336,20 @@ write_state() {
     )"$'\n'
 }
 
+APPLY_TRIGGER=manual
+APPLY_EVENT=""
 cmd_apply() {
-    local profile="" dry_run="$DRY_RUN_DEFAULT" boot=0
+    local profile="" dry_run="$DRY_RUN_DEFAULT" boot=0 event=""
     while (( $# > 0 )); do
         case "$1" in
             --dry-run) dry_run=1 ;;
             --boot) boot=1 ;;
+            --event)
+                [[ $# -ge 2 && -n "$2" && "$2" != -* ]] || die "--event needs a value: resume or ac."
+                in_list "$2" "${REAPPLY_EVENTS[@]}" || die "Unknown event '$2'; use resume or ac."
+                event="$2"
+                shift
+                ;;
             -h|--help) usage; return 0 ;;
             --*) die "Unknown apply option: $1" ;;
             *)
@@ -1244,8 +1359,28 @@ cmd_apply() {
         esac
         shift
     done
+    if [[ -n "$event" ]]; then
+        [[ -z "$profile" ]] || die "apply --event applies the boot profile and takes no PROFILE."
+        (( boot == 0 )) || die "Use either --boot or --event, not both."
+    fi
 
     [[ "$dry_run" == "1" ]] || require_root
+
+    if [[ -n "$event" ]]; then
+        reapply_event_allowed "$event" || return 0
+        APPLY_TRIGGER="$event" APPLY_EVENT="$event"
+        if [[ "$dry_run" != 1 ]]; then
+            is_uint "$EVENT_LOCK_WAIT_S" || \
+                die "LEGION_POWERCTL_EVENT_LOCK_WAIT_S must be whole seconds (got '$EVENT_LOCK_WAIT_S')."
+            LOCK_WAIT_S="$EVENT_LOCK_WAIT_S" LOCK_WAIT_EVENT="$event"
+            # A select, disable or opt-out may have finished while this waited, so the
+            # gate and the boot profile are read again under the lock.
+            acquire_mutation_lock
+            reapply_event_allowed "$event" || return 0
+        fi
+    elif (( boot == 1 )); then
+        APPLY_TRIGGER=boot
+    fi
 
     local fallback_reason=""
     if [[ -z "$profile" ]]; then
@@ -1268,6 +1403,25 @@ cmd_apply() {
     apply_loaded_profile "$profile" "$dry_run" "$boot"
     [[ -z "$fallback_reason" ]] || \
         die "$fallback_reason, so 'balanced' was applied as a fallback. Choose the boot profile with 'sudo legion-powerctl select PROFILE'."
+}
+
+# An event reapplies only what the owner opted into, and only while the boot service is
+# enabled, so a disabled or masked boot unit also stops every event.
+reapply_event_allowed() {
+    local event="$1" systemctl_bin state=""
+    load_global_config
+    if ! reapply_names "$REAPPLY_ON" "$event"; then
+        info "Reapply after $event is off: REAPPLY_ON in $CONFIG_FILE does not name it. Nothing was applied."
+        return 1
+    fi
+    systemctl_bin="$(resolve_systemctl)"
+    if [[ -n "$systemctl_bin" && -x "$systemctl_bin" ]]; then
+        state="$(run_unlocked "$systemctl_bin" is-enabled "$SERVICE_NAME" 2>/dev/null || true)"
+        nv_first_line state "$state"
+    fi
+    [[ "$state" != enabled ]] || return 0
+    info "Reapply after $event skipped: $SERVICE_NAME is ${state:-unknown}, not enabled. Nothing was applied."
+    return 1
 }
 
 record_failed_apply() {
@@ -1296,7 +1450,11 @@ apply_loaded_profile() {
             die "Could not record in $STATE_DIR that this boot is about to write SMU limits. No power settings were changed."
     fi
 
-    (( boot == 1 )) && info "Boot apply: profile '$profile'"
+    if (( boot == 1 )); then
+        info "Boot apply: profile '$profile'"
+    elif [[ -n "$APPLY_EVENT" ]]; then
+        info "Reapply after $APPLY_EVENT: profile '$profile'"
+    fi
     if [[ "$dry_run" != "1" ]]; then
         APPLY_IN_PROGRESS_PROFILE="$profile"
         trap 'record_failed_apply "$?"' EXIT
@@ -2663,6 +2821,7 @@ cmd_status_json() {
     else
         printf ',"service":null'
     fi
+    printf ',"reapply_on":%s' "$(reapply_json)"
     printf ',"last_apply":%s' "$(last_apply_json)"
     printf ',"live_limits":%s' "$(live_limits_json)"
     printf ',"gpu":%s' "$(gpu_json)"
@@ -2733,6 +2892,7 @@ cmd_status() {
     else
         printf 'Boot service:    systemctl unavailable\n'
     fi
+    printf 'Reapply on:      %s\n' "$(reapply_text "$REAPPLY_ON")"
 
     local last_apply
     if last_apply="$(last_apply_records)"; then
@@ -3012,6 +3172,31 @@ doctor_gpu_limits_row() {
     doctor_line OK GPU-limits "in force: $(gpu_set_summary ' accepted by the driver')"
 }
 
+# OK, or WARN (and a failed return) when an event REAPPLY_ON names cannot reach the CLI;
+# never FAIL, so reapply never decides whether enable may run.
+doctor_reapply_row() {
+    local systemctl_bin="$1" state=""
+    local -a problems=()
+    if [[ -z "$REAPPLY_ON" ]]; then
+        doctor_line OK Reapply off
+        return 0
+    fi
+    if reapply_names "$REAPPLY_ON" resume && [[ -n "$systemctl_bin" && -x "$systemctl_bin" ]]; then
+        state="$("$systemctl_bin" is-enabled "$REAPPLY_RESUME_UNIT" 2>/dev/null || true)"
+        nv_first_line state "$state"
+        [[ "$state" == enabled ]] || \
+            problems+=("REAPPLY_ON names resume, but $REAPPLY_RESUME_UNIT is not enabled; run 'sudo legion-powerctl enable --reapply-on $REAPPLY_ON'")
+    fi
+    if reapply_names "$REAPPLY_ON" ac && [[ ! -e "$UDEV_RULE" ]]; then
+        problems+=("REAPPLY_ON names ac, but $UDEV_RULE is missing; reinstall legion-powerctl")
+    fi
+    if (( ${#problems[@]} > 0 )); then
+        doctor_line WARN Reapply "$(join_with '; ' "${problems[@]}")"
+        return 1
+    fi
+    doctor_line OK Reapply "after $(reapply_text "$REAPPLY_ON")"
+}
+
 cmd_doctor() {
     local failures=0 warnings=0 ryzenadj ppctl systemctl_bin vendor product cpu_vendor driver
     local dmi_family dmi_version dmi_model dmi_label dmi_all
@@ -3256,16 +3441,23 @@ cmd_doctor() {
         doctor_line FAIL systemd "systemctl not found"
         ((failures += 1))
     fi
+    doctor_reapply_row "$systemctl_bin" || ((warnings += 1))
 
     printf '\nDoctor result: %d failure(s), %d warning(s).\n' "$failures" "$warnings"
     (( failures == 0 ))
 }
 
 cmd_enable() {
-    local force=0
+    local force=0 reapply_set=0 reapply=""
     while (( $# > 0 )); do
         case "$1" in
             --force) force=1 ;;
+            --reapply-on)
+                [[ $# -ge 2 && -n "$(trim "$2")" ]] || die "--reapply-on needs a value: resume, ac, resume,ac or none."
+                reapply="$(reapply_list "$2")" || die "--reapply-on takes resume, ac, resume,ac or none; got '$2'."
+                reapply_set=1
+                shift
+                ;;
             -h|--help) usage; return 0 ;;
             *) die "Unknown enable option: $1" ;;
         esac
@@ -3298,21 +3490,49 @@ cmd_enable() {
         drift_rc=0
         drift_detail="$(verify_ryzenadj_limits "$ryzenadj")" || drift_rc=$?
     fi
+    [[ "$drift_rc" != 1 ]] || die "$SERVICE_NAME is enabled, but the limits are still not in force: $drift_detail"
+    (( reapply_set == 0 )) || enable_reapply "$systemctl_bin" "$reapply"
     case "$drift_rc" in
         0) success "$SERVICE_NAME is enabled and the active profile was applied." ;;
-        1) die "$SERVICE_NAME is enabled, but the limits are still not in force: $drift_detail" ;;
         4) success "$SERVICE_NAME is enabled and reported success; not read back: $drift_detail." ;;
         *) success "$SERVICE_NAME is enabled and reported success; the limits could not be read back." ;;
     esac
 }
 
+# Only the resume instance is ever enabled: udev starts the ac one, and the CLI decides at
+# event time from REAPPLY_ON. The unit changes first, so a failure leaves REAPPLY_ON alone.
+enable_reapply() {
+    local systemctl_bin="$1" list="$2" verb=disable
+    if reapply_names "$list" resume; then
+        verb=enable
+    fi
+    acquire_mutation_lock
+    run_unlocked "$systemctl_bin" "$verb" "$REAPPLY_RESUME_UNIT" || \
+        die "Could not $verb $REAPPLY_RESUME_UNIT; REAPPLY_ON was not changed."
+    write_reapply_config "$list"
+    info "Reapply after firmware events: $(reapply_text "$list")."
+}
+
 cmd_disable() {
     refuse_without_dry_run disable
     require_root
-    local systemctl_bin
+    local systemctl_bin state
     systemctl_bin="$(resolve_systemctl)"
     [[ -n "$systemctl_bin" && -x "$systemctl_bin" ]] || die "systemctl not found."
     run_unlocked "$systemctl_bin" disable --now "$SERVICE_NAME"
+    state="$(run_unlocked "$systemctl_bin" is-enabled "$REAPPLY_RESUME_UNIT" 2>/dev/null || true)"
+    nv_first_line state "$state"
+    if [[ "$state" == enabled ]]; then
+        run_unlocked "$systemctl_bin" disable "$REAPPLY_RESUME_UNIT" || \
+            warn "Could not disable $REAPPLY_RESUME_UNIT; no event reapplies while $SERVICE_NAME is disabled."
+    fi
+    if config_reapply_value >/dev/null; then
+        LOCK_BUSY_MESSAGE="$SERVICE_NAME is disabled, so no further event reapplies, but another power operation is running, so REAPPLY_ON was kept in $CONFIG_FILE. Run 'sudo legion-powerctl disable' again when it finishes."
+        acquire_mutation_lock
+        LOCK_BUSY_MESSAGE=""
+        write_reapply_config ""
+        info "Reapply after firmware events: off."
+    fi
     success "$SERVICE_NAME is disabled. Existing SMU settings remain until firmware changes them or the machine reboots."
 }
 

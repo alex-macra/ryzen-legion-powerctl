@@ -36,6 +36,7 @@ EOF
 
 pre_remove() {
     systemctl disable --now legion-powerctl.service >/dev/null 2>&1 || true
+    systemctl disable legion-powerctl-reapply@resume.service >/dev/null 2>&1 || true
     # Written by ./install.sh --install-ryzen-smu, so no package owns it. Left behind
     # it outlives ryzen_smu-dkms-git and fails systemd-modules-load.service on every
     # boot, and the uninstall.sh that would clear it refuses to run for package installs.

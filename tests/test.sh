@@ -495,6 +495,15 @@ assert_completion 'balanced' 'the --power-profile enum is not offered' legion-po
 assert_completion 'unchanged' 'the --boost enum is not offered' legion-powerctl apply --boost ''
 assert_completion '--gpu-power-limit' 'configure offers no --gpu-power-limit' legion-powerctl configure dev --
 assert_completion '--gpu-clock-max' 'configure offers no --gpu-clock-max' legion-powerctl configure dev --
+assert_completion '--event' 'apply offers no --event' legion-powerctl apply --
+assert_completion 'resume' 'the --event values are not offered' legion-powerctl apply --event ''
+assert_completion 'ac' 'the --event values are not offered' legion-powerctl apply --event ''
+assert_completion '--force' 'enable offers no --force' legion-powerctl enable --
+assert_completion '--reapply-on' 'enable offers no --reapply-on' legion-powerctl enable --
+for reapply_value in resume ac resume,ac none; do
+    assert_completion "$reapply_value" "--reapply-on does not offer $reapply_value" \
+        legion-powerctl enable --reapply-on ''
+done
 
 printf 'Test 34: -h works for the subcommands that consume argv[1] as a profile name\n'
 for subcommand in show list select delete configure wizard status doctor enable disable; do
@@ -588,6 +597,10 @@ assert_contains './usr/share/polkit-1/actions/io.github.alexmacra.legion-powerct
     "$manifest_files" 'install-files did not install the polkit policy'
 assert_contains './etc/legion-powerctl/profiles.d/balanced-plus.conf' "$manifest_config" \
     'install-config did not install the shipped profiles'
+assert_contains './usr/lib/systemd/system/legion-powerctl-reapply@.service' "$manifest_files" \
+    'install-files did not install the reapply unit'
+assert_contains './usr/lib/udev/rules.d/85-legion-powerctl.rules' "$manifest_files" \
+    'install-files did not install the udev rule'
 refute_contains './etc/' "$manifest_files" 'install-files wrote into the configuration directory'
 refute_contains '.png' "$manifest_all" 'the design screenshots are being shipped into DOCDIR again'
 
@@ -603,7 +616,7 @@ cli_enum() { sed -n "s/^readonly -a $1=(\(.*\))\$/\1/p" "$CLI"; }
 usage_text="$(run_cli help)"
 bash_completion="$(<"$ROOT_DIR/completions/legion-powerctl.bash")"
 fish_completion="$(<"$ROOT_DIR/completions/legion-powerctl.fish")"
-for enum in POWER_PROFILE_VALUES BOOST_VALUES EPP_VALUES; do
+for enum in POWER_PROFILE_VALUES BOOST_VALUES EPP_VALUES REAPPLY_EVENTS; do
     enum_values="$(cli_enum "$enum")"
     [[ -n "$enum_values" ]] || {
         printf 'FAIL: could not read %s out of the CLI\n' "$enum" >&2
@@ -616,6 +629,14 @@ for enum in POWER_PROFILE_VALUES BOOST_VALUES EPP_VALUES; do
         assert_contains "$enum_value" "$usage_text" "the usage text no longer mentions '$enum_value' from $enum"
     done
 done
+assert_contains "complete -c legion-powerctl -n '__fish_seen_subcommand_from apply' -l event -xa 'resume ac'" \
+    "$fish_completion" 'the fish completion does not offer apply --event resume ac'
+assert_contains "complete -c legion-powerctl -n '__fish_seen_subcommand_from enable' -l reapply-on -xa 'resume ac resume,ac none'" \
+    "$fish_completion" 'the fish completion does not offer enable --reapply-on and its values'
+assert_contains '  legion-powerctl apply --event resume|ac [--dry-run]' "$usage_text" \
+    'the usage synopsis has no apply --event line'
+assert_contains '  legion-powerctl enable [--force] [--reapply-on resume|ac|resume,ac|none]' "$usage_text" \
+    'the usage synopsis has no enable --reapply-on line'
 
 printf 'Test 45: one key table drives both the profile file and the runtime record\n'
 mapfile -t declared_keys < <(
@@ -630,7 +651,7 @@ assert_eq "$declared_keys_text" "$written_keys" \
     'a written profile no longer carries exactly PROFILE_KEYS, in order'
 
 run_cli apply keytable >/dev/null
-state_keys="$(grep -o '^[A-Z_]*=' "$STATE/last-apply.env" | tr -d '=' | grep -vE '^(PROFILE|RESULT|VERIFIED|BOOST_APPLIED|GPU_POWER_APPLIED|GPU_CLOCK_APPLIED|APPLIED_AT)$')"
+state_keys="$(grep -o '^[A-Z_]*=' "$STATE/last-apply.env" | tr -d '=' | grep -vE '^(PROFILE|RESULT|VERIFIED|BOOST_APPLIED|GPU_POWER_APPLIED|GPU_CLOCK_APPLIED|TRIGGER|APPLIED_AT)$')"
 assert_eq "$declared_keys_text" "$state_keys" \
     'last-apply.env no longer carries exactly PROFILE_KEYS, in order'
 
@@ -981,6 +1002,7 @@ uninstall_make() {
 }
 mkdir -p "$uninstall_prefix/lib/systemd/system"
 : > "$uninstall_prefix/lib/systemd/system/legion-powerctl.service"
+: > "$uninstall_prefix/lib/systemd/system/legion-powerctl-reapply@.service"
 : > "$TMP/uninstall.log"
 FAKE_SYSTEMCTL_FAIL=1 assert_fails 'make uninstall removed a unit it could not disable' uninstall_make
 [[ -e "$uninstall_prefix/lib/systemd/system/legion-powerctl.service" ]] || {
@@ -990,6 +1012,12 @@ FAKE_SYSTEMCTL_FAIL=1 assert_fails 'make uninstall removed a unit it could not d
 uninstall_make >/dev/null
 assert_file_contains 'systemctl disable legion-powerctl.service' "$TMP/uninstall.log" \
     'make uninstall did not disable the unit'
+assert_file_contains 'systemctl disable legion-powerctl-reapply@resume.service' "$TMP/uninstall.log" \
+    'make uninstall did not disable the resume reapply unit'
+[[ ! -e "$uninstall_prefix/lib/systemd/system/legion-powerctl-reapply@.service" ]] || {
+    printf 'FAIL: make uninstall left the reapply unit behind\n' >&2
+    exit 1
+}
 assert_eq 'systemctl daemon-reload' "$(tail -n1 "$TMP/uninstall.log")" \
     'make uninstall left systemd holding the removed unit'
 [[ ! -e "$uninstall_prefix/lib/systemd/system/legion-powerctl.service" ]] || {
@@ -1015,6 +1043,11 @@ assert_contains 'sudo gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor' "
     'uninstall.sh did not refresh the icon cache'
 assert_match "$uninstall_sh_log" '*uninstall-files*update-desktop-database*' \
     'uninstall.sh refreshed the caches before removing the files'
+assert_match "$uninstall_sh_log" '*sudo systemctl disable legion-powerctl-reapply@resume.service*uninstall-files*' \
+    'uninstall.sh did not disable the resume reapply unit before removing the files'
+assert_contains 'systemctl disable legion-powerctl-reapply@resume.service' \
+    "$(awk '/^pre_remove\(\) \{$/,/^}$/' "$ROOT_DIR/packaging/arch/legion-powerctl.install")" \
+    'the package pre_remove does not disable the resume reapply unit'
 
 printf 'Test 62: the boot unit orders after power-profiles-daemon without pulling it in\n'
 unit_text="$(<"$ROOT_DIR/systemd/legion-powerctl.service")"
@@ -1616,5 +1649,90 @@ man_page="$ROOT_DIR/man/legion-powerctl.8"
 assert_file_contains '.TH LEGION-POWERCTL 8 ' "$man_page" 'the man page could not be read'
 assert_eq '' "$(man_unknown_requests "$man_page")" \
     'these man page lines start with a dot or an apostrophe and are not a listed man macro; troff drops the text of an unknown one'
+
+printf 'Test 80: the reapply unit is a one-shot per event with the boot unit hardening\n'
+reapply_unit="$ROOT_DIR/systemd/legion-powerctl-reapply@.service"
+boot_unit="$ROOT_DIR/systemd/legion-powerctl.service"
+unit_section() {
+    awk -v want="[$2]" '/^\[/ { in_section = ($0 == want); next } in_section && NF && !/^#/' "$1"
+}
+assert_eq 'Type=oneshot' "$(unit_section "$reapply_unit" Service | grep '^Type=')" 'the reapply unit is not a one-shot'
+assert_eq 'ExecStart=/usr/bin/legion-powerctl apply --event %i' \
+    "$(unit_section "$reapply_unit" Service | grep '^ExecStart=')" 'the reapply unit does not run apply --event for its instance'
+refute_contains 'RemainAfterExit' "$(<"$reapply_unit")" \
+    'the reapply unit stays active after it exits, so the next event would not start it'
+assert_eq 'TimeoutStartSec=120s' "$(unit_section "$reapply_unit" Service | grep '^TimeoutStartSec=')" \
+    'the reapply unit timeout is not the boot budget plus the lock wait'
+sleep_targets='suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target'
+assert_eq "After=legion-powerctl.service $sleep_targets" "$(unit_section "$reapply_unit" Unit | grep '^After=')" \
+    'the reapply unit is not ordered after the boot unit and the sleep targets'
+assert_eq "WantedBy=$sleep_targets" "$(unit_section "$reapply_unit" Install)" \
+    'the reapply unit is not wanted by exactly the four sleep targets'
+assert_eq "$(unit_section "$boot_unit" Unit | grep -E '^(Documentation|ConditionFileIsExecutable)=')" \
+    "$(unit_section "$reapply_unit" Unit | grep -E '^(Documentation|ConditionFileIsExecutable)=')" \
+    'the reapply unit lost the boot unit documentation or executable condition'
+boot_hardening="$(unit_section "$boot_unit" Service | grep -vE '^(Type|ExecStart|RemainAfterExit|TimeoutStartSec)=')"
+assert_contains 'DeviceAllow=char-nvidiactl rw' "$boot_hardening" 'the boot unit hardening could not be read'
+while IFS= read -r boot_line; do
+    assert_eq '1' "$(unit_section "$reapply_unit" Service | grep -cFx -- "$boot_line" || true)" \
+        "the reapply unit does not carry the boot unit line '$boot_line' verbatim"
+done <<<"$boot_hardening"
+assert_eq "$(sort <<<"$boot_hardening")" \
+    "$(unit_section "$reapply_unit" Service | grep -vE '^(Type|ExecStart|TimeoutStartSec)=' | sort)" \
+    'the reapply unit hardening differs from the boot unit'
+
+printf 'Test 81: the udev rule starts the ac reapply unit on a mains change and nothing else, and install.sh reloads it\n'
+udev_rule="$ROOT_DIR/udev/85-legion-powerctl.rules"
+rule_lines="$(grep -v -e '^#' -e '^[[:space:]]*$' "$udev_rule")"
+assert_eq '1' "$(grep -c . <<<"$rule_lines")" 'the udev rules file holds more than one rule'
+assert_eq 'SUBSYSTEM=="power_supply", ACTION=="change", ATTR{type}=="Mains", RUN+="/usr/bin/systemctl --no-block start legion-powerctl-reapply@ac.service"' \
+    "$rule_lines" 'the udev rule changed'
+for udev_needle in 'ATTR{type}=="Mains"' 'ACTION=="change"' '--no-block start legion-powerctl-reapply@ac.service'; do
+    assert_contains "$udev_needle" "$rule_lines" "the udev rule lost $udev_needle"
+done
+refute_contains 'Battery' "$(<"$udev_rule")" 'the udev rule matches the battery, which changes on every charge step'
+refute_contains 'USB' "$rule_lines" 'the udev rule matches a USB supply'
+refute_contains '/usr/bin/legion-powerctl' "$(<"$udev_rule")" 'the udev rule runs the CLI directly instead of through systemd'
+
+script_install_fn="$TMP/script-install.sh"
+awk '/^script_install\(\) \{$/,/^}$/' "$ROOT_DIR/install.sh" > "$script_install_fn"
+assert_contains 'script_install()' "$(<"$script_install_fn")" 'install.sh no longer has script_install'
+mkdir -p "$TMP/no-udevadm-bin" "$TMP/udevadm-bin"
+printf '#!/bin/sh\nexit 0\n' > "$TMP/udevadm-bin/udevadm"
+chmod +x "$TMP/udevadm-bin/udevadm"
+# shellcheck disable=SC2034,SC2329
+run_script_install() {
+    (
+        logged() {
+            printf '%s\n' "$*" >> "$TMP/script-install.log"
+            [[ "$1" != udevadm || -z "${UDEVADM_FAILS:-}" ]]
+        }
+        SUDO=(logged)
+        info() { :; }
+        warn() { printf 'WARNING: %s\n' "$*" >&2; }
+        for stub in ensure_ryzenadj_binary ensure_ryzen_smu migrate_legacy install_config_files \
+                    refresh_desktop_caches ensure_gui_runtime; do
+            eval "$stub() { :; }"
+        done
+        enable_service() { printf 'enable_service\n' >> "$TMP/script-install.log"; }
+        # shellcheck source=/dev/null
+        . "$script_install_fn"
+        script_install
+    )
+}
+: > "$TMP/script-install.log"
+PATH="$TMP/udevadm-bin:$PATH" run_script_install 2>/dev/null
+assert_match "$(<"$TMP/script-install.log")" '*systemctl daemon-reload*udevadm control --reload*enable_service*' \
+    'install.sh does not reload the udev rules after daemon-reload and before enabling the service'
+: > "$TMP/script-install.log"
+script_install_warn="$(UDEVADM_FAILS=1 PATH="$TMP/udevadm-bin:$PATH" run_script_install 2>&1 >/dev/null)"
+assert_contains 'Could not reload the udev rules' "$script_install_warn" 'a failed udev reload was not a warning'
+assert_file_contains 'enable_service' "$TMP/script-install.log" 'a failed udev reload stopped install.sh'
+: > "$TMP/script-install.log"
+PATH="$TMP/no-udevadm-bin" run_script_install 2>/dev/null
+refute_contains 'udevadm' "$(<"$TMP/script-install.log")" 'install.sh ran udevadm where there is none'
+assert_file_contains 'enable_service' "$TMP/script-install.log" 'install.sh without udevadm did not finish'
+assert_contains 'applies nothing unless REAPPLY_ON' "$(<"$udev_rule")" \
+    'the udev rule no longer says it applies nothing until REAPPLY_ON names ac'
 
 printf 'All tests passed.\n'

@@ -27,6 +27,7 @@ complete -c legion-powerctl -n '__fish_seen_subcommand_from apply' -l dry-run -d
 complete -c legion-powerctl -n '__fish_seen_subcommand_from repair' -a balanced-plus
 complete -c legion-powerctl -n '__fish_seen_subcommand_from repair' -l dry-run -d 'Preview recovery without changing settings'
 complete -c legion-powerctl -n '__fish_seen_subcommand_from apply' -l boot -d 'Boot-time apply (used by the systemd unit)'
+complete -c legion-powerctl -n '__fish_seen_subcommand_from apply' -l event -xa 'resume ac' -d 'Reapply the boot profile after an event (used by the reapply unit)'
 complete -c legion-powerctl -n '__fish_seen_subcommand_from select' -l apply -d 'Apply immediately'
 complete -c legion-powerctl -n '__fish_seen_subcommand_from delete' -l force -d 'Delete even when selected'
 complete -c legion-powerctl -n '__fish_seen_subcommand_from restore-frequency' -l boost -xa 'on off unchanged'
@@ -34,6 +35,7 @@ complete -c legion-powerctl -n '__fish_seen_subcommand_from restore-frequency' -
 complete -c legion-powerctl -n '__fish_seen_subcommand_from baseline' -l capture -d 'Record the firmware limits, once'
 complete -c legion-powerctl -n '__fish_seen_subcommand_from baseline' -l show -d 'Print the recorded firmware limits'
 complete -c legion-powerctl -n '__fish_seen_subcommand_from enable' -l force -d 'Skip the doctor gate'
+complete -c legion-powerctl -n '__fish_seen_subcommand_from enable' -l reapply-on -xa 'resume ac resume,ac none' -d 'Reapply the boot profile after these events'
 complete -c legion-powerctl -n '__fish_seen_subcommand_from status' -l json -d 'Machine-readable status (schema-versioned)'
 complete -c legion-powerctl -n '__fish_seen_subcommand_from status' -l waybar -d 'Waybar custom module JSON'
 

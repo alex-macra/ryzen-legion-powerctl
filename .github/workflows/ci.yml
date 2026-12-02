@@ -146,3 +146,6 @@ jobs:
           pacman -S --noconfirm systemd
           install -Dm0755 bin/legion-powerctl /usr/bin/legion-powerctl
           systemd-analyze verify systemd/legion-powerctl.service
+          cp 'systemd/legion-powerctl-reapply@.service' "$RUNNER_TEMP/legion-powerctl-reapply@resume.service"
+          systemd-analyze verify "$RUNNER_TEMP/legion-powerctl-reapply@resume.service"
+          udevadm verify --resolve-names=never udev/85-legion-powerctl.rules

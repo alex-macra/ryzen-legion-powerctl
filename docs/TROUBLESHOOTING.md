@@ -28,6 +28,10 @@ The key and menu differ between systemd-boot, GRUB, Limine, and rEFInd. Use the
 on-screen help or your boot loader's documentation, then boot and disable the
 service permanently with the command above.
 
+These also stop the opt-in reapply after resume and AC changes: an event applies nothing
+while `legion-powerctl.service` is disabled or masked. `sudo legion-powerctl disable`
+does the same and also clears `REAPPLY_ON`.
+
 **Then pick something safer.** Select a lower profile before re-enabling:
 
 ```bash
@@ -141,6 +145,18 @@ Some firmware actions reinitialize the SMU and overwrite userspace limits. This 
 ```bash
 sudo legion-powerctl apply
 ```
+
+For resume and AC adapter changes, the boot profile can be reapplied once after each
+event instead, by opting in:
+
+```bash
+sudo legion-powerctl enable --reapply-on resume,ac
+```
+
+`status` then shows `Reapply on:      resume, ac`, and the apply record carries
+`TRIGGER=resume` or `TRIGGER=ac` after an event. Fn+Q and desktop power-mode changes are
+not caught. The reapply runs once, right after the event, so firmware that reverts the
+limits later still wins; the check below tells you whether it did.
 
 To find out whether that has happened, run `sudo legion-powerctl status` and read the
 `Live limits:` line. It reads the limits back out of the SMU and compares them with the

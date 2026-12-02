@@ -14,6 +14,7 @@ PY_SOURCES := gui tests/e2e
 PREFIX ?= /usr
 SYSCONFDIR ?= /etc
 SYSTEMDUNITDIR ?= $(PREFIX)/lib/systemd/system
+UDEVRULESDIR ?= $(PREFIX)/lib/udev/rules.d
 DOCDIR ?= $(PREFIX)/share/doc/legion-powerctl
 DESTDIR ?=
 DISTDIR ?= dist
@@ -80,6 +81,8 @@ install-files:
 	install -Dm0755 bin/legion-powerctl "$(DESTDIR)$(PREFIX)/bin/legion-powerctl"
 	install -Dm0755 tools/legion-powerbench "$(DESTDIR)$(PREFIX)/bin/legion-powerbench"
 	install -Dm0644 systemd/legion-powerctl.service "$(DESTDIR)$(SYSTEMDUNITDIR)/legion-powerctl.service"
+	install -Dm0644 systemd/legion-powerctl-reapply@.service "$(DESTDIR)$(SYSTEMDUNITDIR)/legion-powerctl-reapply@.service"
+	install -Dm0644 udev/85-legion-powerctl.rules "$(DESTDIR)$(UDEVRULESDIR)/85-legion-powerctl.rules"
 	install -Dm0644 completions/legion-powerctl.fish "$(DESTDIR)$(PREFIX)/share/fish/vendor_completions.d/legion-powerctl.fish"
 	install -Dm0644 completions/legion-powerctl.bash "$(DESTDIR)$(PREFIX)/share/bash-completion/completions/legion-powerctl"
 	install -Dm0644 man/legion-powerctl.8 "$(DESTDIR)$(PREFIX)/share/man/man8/legion-powerctl.8"
@@ -126,6 +129,9 @@ uninstall:
 		}; \
 		systemctl stop legion-powerctl.service 2>/dev/null || true; \
 	fi
+	@if [ -z "$(DESTDIR)" ] && [ -e "$(SYSTEMDUNITDIR)/legion-powerctl-reapply@.service" ]; then \
+		systemctl disable legion-powerctl-reapply@resume.service 2>/dev/null || true; \
+	fi
 	$(MAKE) uninstall-files
 	@if [ -z "$(DESTDIR)" ]; then systemctl daemon-reload 2>/dev/null || true; fi
 	@printf 'Configuration under %s was preserved.\n' "$(DESTDIR)$(SYSCONFDIR)/legion-powerctl"
@@ -134,6 +140,8 @@ uninstall-files:
 	rm -f "$(DESTDIR)$(PREFIX)/bin/legion-powerctl"
 	rm -f "$(DESTDIR)$(PREFIX)/bin/legion-powerbench"
 	rm -f "$(DESTDIR)$(SYSTEMDUNITDIR)/legion-powerctl.service"
+	rm -f "$(DESTDIR)$(SYSTEMDUNITDIR)/legion-powerctl-reapply@.service"
+	rm -f "$(DESTDIR)$(UDEVRULESDIR)/85-legion-powerctl.rules"
 	rm -f "$(DESTDIR)$(PREFIX)/share/fish/vendor_completions.d/legion-powerctl.fish"
 	rm -f "$(DESTDIR)$(PREFIX)/share/bash-completion/completions/legion-powerctl"
 	rm -f "$(DESTDIR)$(PREFIX)/share/man/man8/legion-powerctl.8"

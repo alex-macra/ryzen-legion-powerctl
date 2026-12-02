@@ -120,8 +120,26 @@ command completed and no process remains. To verify it after a reboot, see
 [Confirm boot persistence](TROUBLESHOOTING.md#confirm-boot-persistence).
 
 Firmware profile changes, Fn+Q mode changes, AC transitions and suspend or resume can
-overwrite SMU settings on some laptops. This project deliberately does not add a timer.
-Reapply with `sudo legion-powerctl apply` when required.
+overwrite SMU settings on some laptops; [FIRMWARE-EVENTS.md](FIRMWARE-EVENTS.md) is the
+protocol for finding out which ones do on yours. This project deliberately does not add a
+timer. Reapply with `sudo legion-powerctl apply` when required, or opt in to a reapply
+after the two events that can be caught:
+
+```bash
+sudo legion-powerctl enable --reapply-on resume,ac   # or resume, or ac
+sudo legion-powerctl enable --reapply-on none        # back to boot only
+```
+
+The package always installs `legion-powerctl-reapply@.service` and the udev rule
+`/usr/lib/udev/rules.d/85-legion-powerctl.rules`, but both stay inert until that command
+sets `REAPPLY_ON=` in `/etc/legion-powerctl/config.conf`. A resume then starts the unit's
+`resume` instance, and plugging or unplugging the mains adapter starts its `ac` instance;
+each runs `legion-powerctl apply --event resume` or `--event ac` once, which applies the
+boot profile exactly as the boot service does and records `TRIGGER=` in the apply record.
+Nothing is applied while `REAPPLY_ON` does not name the event or while
+`legion-powerctl.service` is not enabled, so `sudo legion-powerctl disable`, which also
+clears `REAPPLY_ON`, turns both off. There is no delay or retry: firmware that reverts the
+limits after the event can still win, and `sudo legion-powerctl status` shows whether it did.
 
 Existing `/etc/legion-powerctl` profiles are always preserved: by pacman's `backup=`
 handling in the package flow, and by the installer itself in the script flow. The boot

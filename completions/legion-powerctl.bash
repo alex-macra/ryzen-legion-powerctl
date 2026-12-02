@@ -17,17 +17,20 @@ _legion_powerctl_complete() {
         --boost)             COMPREPLY=( $(compgen -W 'on off unchanged' -- "$cur") ); return ;;
         --epp)               COMPREPLY=( $(compgen -W 'performance balance_performance balance_power power unchanged' -- "$cur") ); return ;;
         --min-mhz|--max-mhz) COMPREPLY=( $(compgen -W 'stock unchanged' -- "$cur") ); return ;;
+        --event)             COMPREPLY=( $(compgen -W 'resume ac' -- "$cur") ); return ;;
+        --reapply-on)        COMPREPLY=( $(compgen -W 'resume ac resume,ac none' -- "$cur") ); return ;;
     esac
 
     cmd="${COMP_WORDS[1]}"
     case "$cmd" in
-        apply)             opts='--dry-run --boot' ;;
+        apply)             opts='--dry-run --boot --event' ;;
         repair)            opts='--dry-run' ;;
         configure)         opts='--stapm --slow --fast --temp --power-profile --min-mhz
                                  --max-mhz --boost --epp --gpu-power-limit --gpu-clock-max
                                  --description --select --apply' ;;
         select)            opts='--apply' ;;
-        delete|enable)     opts='--force' ;;
+        delete)            opts='--force' ;;
+        enable)            opts='--force --reapply-on' ;;
         status)            opts='--json --waybar' ;;
         restore-frequency) opts='--boost --dry-run' ;;
         baseline)          opts='--capture --show' ;;
