@@ -53,25 +53,33 @@ readonly MAX_POWER_W="${LEGION_POWERCTL_MAX_POWER_W:-200}"
 readonly MIN_TEMP_C="${LEGION_POWERCTL_MIN_TEMP_C:-50}"
 readonly MAX_TEMP_C="${LEGION_POWERCTL_MAX_TEMP_C:-100}"
 readonly BALANCED_PLUS_MAX_TEMP_C=82
+readonly MIN_GPU_POWER_W=1
+readonly MAX_GPU_POWER_W=1000
+readonly MIN_GPU_CLOCK_MHZ=100
+readonly MAX_GPU_CLOCK_MHZ=10000
 
 readonly -a PROFILE_KEYS=(
     STAPM_W SLOW_W FAST_W TEMP_C
     POWER_PROFILE MIN_FREQ_MHZ MAX_FREQ_MHZ BOOST EPP
+    GPU_POWER_LIMIT GPU_CLOCK_MAX
 )
 
 readonly -a STOCK_LIMIT_KEYS=(STAPM_W SLOW_W FAST_W TEMP_C)
 
 readonly -a LAST_APPLY_KEYS=(
-    PROFILE RESULT VERIFIED BOOST_APPLIED "${PROFILE_KEYS[@]}" APPLIED_AT
+    PROFILE RESULT VERIFIED BOOST_APPLIED GPU_POWER_APPLIED GPU_CLOCK_APPLIED
+    "${PROFILE_KEYS[@]}" APPLIED_AT
 )
 
 readonly -a LIVE_LIMITS_KEYS=(PROFILE APPLIED_AT STATE DETAIL CHECKED_AT)
 readonly -a LIVE_RECORD_STATES=(in_force reverted not_in_force partly_read)
+readonly -a GPU_RECORD_KEYS=(BUS_ID POWER_LIMIT_W POWER_LIMIT_PRIOR_W CLOCK_MAX_MHZ SET_AT)
 
 declare -rA PROFILE_KEY_UNSET=(
     [STAPM_W]="" [SLOW_W]="" [FAST_W]="" [TEMP_C]=""
     [POWER_PROFILE]=unchanged [MIN_FREQ_MHZ]=unchanged [MAX_FREQ_MHZ]=unchanged
     [BOOST]=unchanged [EPP]=unchanged
+    [GPU_POWER_LIMIT]="" [GPU_CLOCK_MAX]=""
 )
 
 declare -rA CONFIGURE_FLAG_VAR=(
@@ -79,6 +87,7 @@ declare -rA CONFIGURE_FLAG_VAR=(
     [--power-profile]=POWER_PROFILE
     [--min-mhz]=MIN_FREQ_MHZ [--max-mhz]=MAX_FREQ_MHZ
     [--boost]=BOOST [--epp]=EPP [--description]=PROFILE_DESCRIPTION
+    [--gpu-power-limit]=GPU_POWER_LIMIT [--gpu-clock-max]=GPU_CLOCK_MAX
 )
 
 readonly -a POWER_PROFILE_VALUES=(balanced performance power-saver unchanged)
@@ -133,6 +142,10 @@ Configure options:
   --boost VALUE             on, off, or unchanged
   --epp VALUE               performance, balance_performance, balance_power,
                             power, or unchanged
+  --gpu-power-limit W       NVIDIA GPU power limit in whole watts, within the
+                            driver's range; '' leaves the GPU untouched
+  --gpu-clock-max MHz       NVIDIA graphics clock cap in whole MHz, within the
+                            driver's range; '' leaves the GPU untouched
   --description TEXT        Human-readable profile description
   --select                  Make this the active boot profile
   --apply                   Apply immediately after saving
@@ -452,6 +465,8 @@ set_profile_defaults() {
     MAX_FREQ_MHZ=unchanged
     BOOST=unchanged
     EPP=unchanged
+    GPU_POWER_LIMIT=""
+    GPU_CLOCK_MAX=""
     PROFILE_DESCRIPTION=""
 }
 
@@ -555,6 +570,15 @@ validate_profile() {
     in_list "$EPP" "${EPP_VALUES[@]}" || \
         die "EPP must be performance, balance_performance, balance_power, power, or unchanged."
 
+    if [[ -n "$GPU_POWER_LIMIT" ]]; then
+        { is_uint "$GPU_POWER_LIMIT" && (( GPU_POWER_LIMIT >= MIN_GPU_POWER_W && GPU_POWER_LIMIT <= MAX_GPU_POWER_W )); } || \
+            die "GPU_POWER_LIMIT must be empty (leave the GPU untouched) or whole watts from ${MIN_GPU_POWER_W} to ${MAX_GPU_POWER_W} (got '$GPU_POWER_LIMIT')."
+    fi
+    if [[ -n "$GPU_CLOCK_MAX" ]]; then
+        { is_uint "$GPU_CLOCK_MAX" && (( GPU_CLOCK_MAX >= MIN_GPU_CLOCK_MHZ && GPU_CLOCK_MAX <= MAX_GPU_CLOCK_MHZ )); } || \
+            die "GPU_CLOCK_MAX must be empty (leave the GPU untouched) or whole MHz from ${MIN_GPU_CLOCK_MHZ} to ${MAX_GPU_CLOCK_MHZ} (got '$GPU_CLOCK_MAX')."
+    fi
+
     valid_description "$PROFILE_DESCRIPTION" || \
         die "DESCRIPTION must be one line with no control characters (tab, newline, carriage return)."
 }
@@ -628,6 +652,9 @@ print_profile() {
     local name="$1"
     load_profile "$name"
     validate_profile "$name"
+    local gpu_power="untouched" gpu_clock="untouched"
+    [[ -z "$GPU_POWER_LIMIT" ]] || gpu_power="$GPU_POWER_LIMIT W"
+    [[ -z "$GPU_CLOCK_MAX" ]] || gpu_clock="$GPU_CLOCK_MAX MHz"
     cat <<EOF_PROFILE
 Profile:         $name
 Description:     ${PROFILE_DESCRIPTION:-none}
@@ -640,6 +667,8 @@ Minimum freq:    $MIN_FREQ_MHZ
 Maximum freq:    $MAX_FREQ_MHZ
 Boost:           $BOOST
 EPP:             $EPP
+GPU power limit: $gpu_power
+GPU clock max:   $gpu_clock
 EOF_PROFILE
 }
 
@@ -963,10 +992,16 @@ verify_ryzenadj_limits() {
     return 4
 }
 
+# join_with SEPARATOR ITEM...
+join_with() {
+    local separator="$1" joined
+    shift
+    joined="$(printf "%s$separator" "$@")"
+    printf '%s' "${joined%"$separator"}"
+}
+
 join_list() {
-    local joined
-    joined="$(printf '%s, ' "$@")"
-    printf '%s' "${joined%, }"
+    join_with ', ' "$@"
 }
 
 # The firmware's own SMU limits, recorded once so a tuning run has a denominator and a
@@ -1185,6 +1220,8 @@ write_state() {
         printf 'RESULT=%s\n' "$result"
         printf 'VERIFIED=%s\n' "${RYZENADJ_VERIFIED:-unknown}"
         printf 'BOOST_APPLIED=%s\n' "${BOOST_APPLIED:-unchanged}"
+        printf 'GPU_POWER_APPLIED=%s\n' "${GPU_POWER_APPLIED:-unchanged}"
+        printf 'GPU_CLOCK_APPLIED=%s\n' "${GPU_CLOCK_APPLIED:-unchanged}"
         for key in "${PROFILE_KEYS[@]}"; do
             printf '%s=%s\n' "$key" "${!key}"
         done
@@ -1268,11 +1305,15 @@ apply_loaded_profile() {
     fi
     RYZENADJ_DRIFT=""
     RYZENADJ_VERIFIED=unknown
+    GPU_PROBLEMS=""
+    GPU_POWER_APPLIED=unchanged
+    GPU_CLOCK_APPLIED=unchanged
     apply_power_profile "$dry_run"
     apply_ryzenadj "$dry_run"
     apply_boost "$dry_run"
     apply_frequency_limits "$dry_run"
     apply_epp "$dry_run"
+    apply_gpu "$dry_run" "$profile"
     if [[ "$recovery" == 1 ]]; then
         local -a incomplete=()
         [[ "$POWER_PROFILE_APPLIED" == yes ]] || incomplete+=("balanced platform policy")
@@ -1289,9 +1330,9 @@ apply_loaded_profile() {
         success "Dry run complete; profile '$profile' was not applied."
         return 0
     fi
-    if [[ -n "$RYZENADJ_DRIFT" ]]; then
+    if [[ -n "$RYZENADJ_DRIFT" || -n "$GPU_PROBLEMS" ]]; then
         write_state "$profile" 0 partial
-        die "Profile '$profile' was not fully applied: $RYZENADJ_DRIFT. Run 'legion-powerctl doctor'."
+        die "Profile '$profile' was not fully applied: ${RYZENADJ_DRIFT}${RYZENADJ_DRIFT:+${GPU_PROBLEMS:+; }}${GPU_PROBLEMS}. Run 'legion-powerctl doctor'."
     fi
     write_state "$profile" 0 ok
     success "Profile '$profile' applied successfully."
@@ -1358,6 +1399,9 @@ cmd_repair() {
     [[ ! -e "$path" || -f "$path" ]] || die "The profile is not a regular file: $path"
 
     info "Repair plan: balanced mode, ${STAPM_W}/${SLOW_W}/${FAST_W} W, ${TEMP_C} C, boost on, stock frequencies, balance_performance EPP."
+    if gpu_record_read && [[ -n "$GR_POWER$GR_CLOCK" ]]; then
+        info "Repair plan: NVIDIA GPU limits this tool set are restored to the driver defaults."
+    fi
     if (( unload == 1 )); then
         info "Repair plan: unload the incomplete ryzen_smu module, then disable its automatic loading after a successful apply."
     elif (( recover_smu == 1 )); then
@@ -1374,7 +1418,8 @@ cmd_repair() {
     mkdir -p "$LIB_DIR/backups"
     chmod 0700 "$LIB_DIR/backups"
     backup="$(mktemp -d "$LIB_DIR/backups/repair-XXXXXXXX")"
-    for file in "$path" "$CONFIG_FILE" "$STATE_DIR/last-apply.env" "$MODULES_LOAD_CONF" "$SMU_BLACKLIST_FILE"; do
+    for file in "$path" "$CONFIG_FILE" "$STATE_DIR/last-apply.env" "$STATE_DIR/gpu-limits.env" \
+            "$MODULES_LOAD_CONF" "$SMU_BLACKLIST_FILE"; do
         [[ -f "$file" ]] || continue
         cp -p -- "$file" "$backup/${file##*/}"
     done
@@ -1649,7 +1694,7 @@ nv_reset() {
     NV_POWER_MANAGEMENT="" NV_DRAW_W="" NV_LIMIT_W="" NV_ENFORCED_W="" NV_DEFAULT_W=""
     NV_MIN_W="" NV_MAX_W="" NV_CLOCK_MHZ="" NV_MAX_CLOCK_MHZ="" NV_TEMP_C="" NV_UTIL_PCT=""
     NV_POWER_CONTROL="" NV_CLOCK_CONTROL="" NV_MODE="" NV_PANEL_VENDOR="" NV_PANEL_BDF=""
-    NV_SUPPORTED_MIN_MHZ="" NV_SUPPORTED_MAX_MHZ=""
+    NV_SUPPORTED_MIN_MHZ="" NV_SUPPORTED_MAX_MHZ="" NV_SUPPORTED_RC="" NV_QUERY_RC=""
 }
 nv_reset
 
@@ -1775,7 +1820,7 @@ nvidia_panel_mode() {
     done
 }
 
-# NV_BUS_RAW, NV_TEMP_C and NV_UTIL_PCT are set but never read in this file, hence SC2034.
+# NV_TEMP_C and NV_UTIL_PCT are set but never read in this file, hence SC2034.
 # shellcheck disable=SC2034
 nvidia_take_row() {
     local LC_ALL=C cell value min_milli max_milli
@@ -1859,6 +1904,7 @@ nvidia_probe() {
     fi
 
     out="$(nvidia_smi_run 5 "--query-gpu=$NVIDIA_QUERY_FIELDS" --format=csv,noheader,nounits 2>&1)" || rc=$?
+    NV_QUERY_RC="$rc"
     if (( rc != 0 )); then
         NV_STATE=unreadable
         if (( rc == 124 )); then
@@ -1898,6 +1944,7 @@ nvidia_supported_clocks() {
     local LC_ALL=C out line value rc=0
     NV_SUPPORTED_MIN_MHZ="" NV_SUPPORTED_MAX_MHZ=""
     out="$(nvidia_smi_run 5 --query-supported-clocks=graphics --format=csv,noheader,nounits 2>&1)" || rc=$?
+    NV_SUPPORTED_RC="$rc"
     (( rc == 0 )) || return 0
     while IFS= read -r line; do
         nv_clean line "$line"
@@ -1910,6 +1957,417 @@ nvidia_supported_clocks() {
             NV_SUPPORTED_MAX_MHZ="$value"
         fi
     done <<<"$out"
+}
+
+# NVIDIA GPU limits. GPU_POWER_LIMIT and GPU_CLOCK_MAX reach the dGPU only through
+# nvidia-smi -pl and -lgc, inside the range the driver reports at apply time, never above
+# it. What this tool set lives in $STATE_DIR/gpu-limits.env, volatile like the driver
+# state it describes, so a later profile without the key undoes only that.
+valid_gpu_bus() {
+    local LC_ALL=C
+    [[ "$1" =~ ^[0-9A-Fa-f]{8}:[0-9A-Fa-f]{2}:[0-9A-Fa-f]{2}\.[0-7]$ ]]
+}
+
+# Sets GR_BUS, GR_POWER, GR_PRIOR, GR_CLOCK and GR_SET_AT from the record. Returns 0, with
+# them empty, when there is no record, and 1 when there is one this tool does not trust: a
+# symlink, not a regular file, unreadable, or a value of a shape it never writes.
+gpu_record_read() {
+    local LC_ALL=C file="$STATE_DIR/gpu-limits.env" records record value prior=""
+    local at_re='^[0-9A-Za-z :+.-]{1,64}$'
+    local -A got=()
+    GR_BUS="" GR_POWER="" GR_PRIOR="" GR_CLOCK="" GR_SET_AT=""
+    [[ -e "$file" || -L "$file" ]] || return 0
+    records="$(state_records "$file" "${GPU_RECORD_KEYS[@]}")" || return 1
+    while IFS= read -r record; do
+        [[ -z "$record" ]] || got[${record%%=*}]="${record#*=}"
+    done <<<"$records"
+    value="${got[POWER_LIMIT_W]:-}"
+    [[ -z "$value" ]] || { is_uint "$value" && (( value >= MIN_GPU_POWER_W && value <= MAX_GPU_POWER_W )); } || return 1
+    value="${got[CLOCK_MAX_MHZ]:-}"
+    [[ -z "$value" ]] || { is_uint "$value" && (( value >= MIN_GPU_CLOCK_MHZ && value <= MAX_GPU_CLOCK_MHZ )); } || return 1
+    [[ -n "${got[POWER_LIMIT_W]:-}${got[CLOCK_MAX_MHZ]:-}" ]] || return 1
+    valid_gpu_bus "${got[BUS_ID]:-}" || return 1
+    [[ "${got[SET_AT]:-}" =~ $at_re ]] || return 1
+    if [[ -n "${got[POWER_LIMIT_PRIOR_W]:-}" ]]; then
+        [[ -n "${got[POWER_LIMIT_W]:-}" ]] || return 1
+        nv_watts prior "${got[POWER_LIMIT_PRIOR_W]}" limit
+        [[ -n "$prior" ]] || return 1
+    fi
+    GR_BUS="${got[BUS_ID]}" GR_POWER="${got[POWER_LIMIT_W]:-}" GR_PRIOR="$prior"
+    GR_CLOCK="${got[CLOCK_MAX_MHZ]:-}" GR_SET_AT="${got[SET_AT]}"
+}
+
+# Writes the record from GR_*, or removes it once no limit this tool set is left. Fails
+# when the record could not be stored; "quiet" leaves the warning to the caller.
+gpu_record_write() {
+    local file="$STATE_DIR/gpu-limits.env" quiet="${1:-}"
+    if [[ -z "$GR_POWER$GR_CLOCK" ]]; then
+        [[ -e "$file" || -L "$file" ]] || return 0
+        if ! regular_file "$file"; then
+            warn "Could not remove $file: it is not a regular file, so status and later applies ignore it."
+        elif ! rm -f -- "$file"; then
+            warn "Could not remove $file; status may still show NVIDIA GPU limits this tool no longer holds."
+        fi
+        return 0
+    fi
+    atomic_write 0644 "$file" "$(
+        printf 'BUS_ID=%s\n' "$GR_BUS"
+        [[ -z "$GR_POWER" ]] || printf 'POWER_LIMIT_W=%s\n' "$GR_POWER"
+        [[ -z "$GR_POWER" || -z "$GR_PRIOR" ]] || printf 'POWER_LIMIT_PRIOR_W=%s\n' "$GR_PRIOR"
+        [[ -z "$GR_CLOCK" ]] || printf 'CLOCK_MAX_MHZ=%s\n' "$GR_CLOCK"
+        printf 'SET_AT=%s' "$GR_SET_AT"
+    )"$'\n' && return 0
+    [[ -n "$quiet" ]] || warn "Could not record the NVIDIA GPU limits in $file; a later apply cannot undo them."
+    return 1
+}
+
+# A key whose record could not be stored is never written: a later apply could not undo it.
+gpu_record_unwritable() {
+    warn "$1 was skipped: it could not be recorded in $STATE_DIR/gpu-limits.env, so a later apply could not undo it; the CPU limits still apply."
+}
+
+# "150 W power limit, 1800 MHz clock cap" from the record, naming only what it holds.
+gpu_set_summary() {
+    local clock_suffix="${1:-}" summary=""
+    [[ -z "$GR_POWER" ]] || summary="$GR_POWER W power limit"
+    [[ -z "$GR_CLOCK" ]] || summary+="${summary:+, }$GR_CLOCK MHz clock cap$clock_suffix"
+    printf '%s' "$summary"
+}
+
+gpu_set_keys() {
+    local keys=""
+    [[ -z "$GPU_POWER_LIMIT" ]] || keys="GPU_POWER_LIMIT"
+    [[ -z "$GPU_CLOCK_MAX" ]] || keys+="${keys:+ and }GPU_CLOCK_MAX"
+    printf '%s' "$keys"
+}
+
+gpu_unavailable_reason() {
+    case "$NV_STATE" in
+        active) ;;
+        '') printf 'no NVIDIA GPU on the PCI bus'; return 0 ;;
+        no_driver) printf 'the nvidia driver is not loaded'; return 0 ;;
+        no_nvidia_smi) printf 'no root-owned nvidia-smi in /usr/bin or /usr/local/bin'; return 0 ;;
+        unreadable)
+            if [[ "$NV_QUERY_RC" == 124 ]]; then
+                printf 'nvidia-smi did not answer within 5 s'
+            elif [[ -n "$NV_QUERY_RC" && "$NV_QUERY_RC" != 0 ]]; then
+                printf 'nvidia-smi could not query the GPU (exit %s)' "$NV_QUERY_RC"
+            else
+                printf '%s' "${NV_DETAIL:-nvidia-smi could not query the GPU}"
+            fi
+            return 0
+            ;;
+        *) printf 'the GPU state is %s' "$NV_STATE"; return 0 ;;
+    esac
+    if (( NV_ROWS != 1 )); then
+        printf 'nvidia-smi reports %s NVIDIA GPUs; GPU limits support one' "$NV_ROWS"
+    elif ! valid_gpu_bus "$NV_BUS_RAW"; then
+        printf 'nvidia-smi printed a bus id this tool does not accept'
+    fi
+}
+
+# The driver's verdict on one write. A refusal of the value is matched first because the
+# invalid clock pair message also says "is not supported".
+gpu_write_class() {
+    local out="$1" rc="$2"
+    case "$out" in
+        *"is not a valid power limit"*|*"Specified clock combination"*) printf 'refused'; return 0 ;;
+    esac
+    if [[ "$out" == *"not supported"* || "$rc" == 3 ]]; then
+        printf 'unsupported'
+    elif [[ "$rc" == 9 ]]; then
+        printf 'unavailable'
+    elif [[ "$rc" != 0 ]]; then
+        printf 'failed'
+    else
+        printf 'ok'
+    fi
+}
+
+gpu_power_range() {
+    printf '%s-%s W' "$(nv_human "$NV_MIN_W")" "$(nv_human "$NV_MAX_W")"
+}
+
+# Prints the problem and succeeds when W is outside the driver's power-limit range.
+gpu_power_range_problem() {
+    local want="$1" min_milli max_milli
+    nv_milli min_milli "$NV_MIN_W"
+    nv_milli max_milli "$NV_MAX_W"
+    (( want * 1000 < min_milli || want * 1000 > max_milli )) || return 1
+    printf "GPU_POWER_LIMIT=%s W is outside the driver's range %s for %s" \
+        "$want" "$(gpu_power_range)" "${NV_NAME:-the NVIDIA GPU}"
+}
+
+# Prints the problem and succeeds when MHz is outside the driver's graphics clock range.
+gpu_clock_range_problem() {
+    local want="$1"
+    (( want < NV_SUPPORTED_MIN_MHZ || want > NV_MAX_CLOCK_MHZ )) || return 1
+    printf "GPU_CLOCK_MAX=%s MHz is outside the driver's range %s-%s MHz for %s" \
+        "$want" "$NV_SUPPORTED_MIN_MHZ" "$NV_MAX_CLOCK_MHZ" "${NV_NAME:-the NVIDIA GPU}"
+}
+
+gpu_problem() {
+    GPU_PROBLEMS+="${GPU_PROBLEMS:+; }$1"
+    warn "$1"
+}
+
+gpu_read_power_limit() {
+    local out line value rc=0
+    out="$(nvidia_smi_run 5 -i "$NV_BUS_RAW" --query-gpu=power.limit --format=csv,noheader,nounits 2>&1)" || rc=$?
+    (( rc == 0 )) || return 0
+    nv_first_line line "$out"
+    nv_watts value "$line" limit
+    printf '%s' "$value"
+}
+
+gpu_now() {
+    date --iso-8601=seconds 2>/dev/null || date
+}
+
+gpu_set_power() {
+    local name="$1" want="$GPU_POWER_LIMIT" problem prior out got rc=0
+    local old_bus="$GR_BUS" old_power="$GR_POWER" old_prior="$GR_PRIOR" old_set_at="$GR_SET_AT"
+    if [[ -z "$NV_MIN_W" || -z "$NV_MAX_W" ]]; then
+        GPU_POWER_APPLIED=unsupported
+        warn "GPU_POWER_LIMIT=$want was skipped: the driver reports no power-limit range for this GPU; the CPU limits still apply."
+        return 0
+    fi
+    if problem="$(gpu_power_range_problem "$want")"; then
+        GPU_POWER_APPLIED=refused
+        gpu_problem "$problem"
+        return 0
+    fi
+    prior="$GR_PRIOR"
+    [[ -n "$GR_POWER" ]] || prior="$NV_LIMIT_W"
+    # Recorded before the write, so an apply interrupted while the driver holds the new
+    # limit still leaves it for the next apply to restore.
+    GR_BUS="$NV_BUS_RAW" GR_POWER="$want" GR_PRIOR="$prior" GR_SET_AT="$(gpu_now)"
+    if ! gpu_record_write quiet; then
+        GR_BUS="$old_bus" GR_POWER="$old_power" GR_PRIOR="$old_prior" GR_SET_AT="$old_set_at"
+        GPU_POWER_APPLIED=unavailable
+        gpu_record_unwritable "GPU_POWER_LIMIT=$want"
+        return 0
+    fi
+    out="$(nvidia_smi_run 10 -i "$NV_BUS_RAW" -pl "$want" 2>&1)" || rc=$?
+    case "$(gpu_write_class "$out" "$rc")" in
+        unsupported)
+            GPU_POWER_APPLIED=unsupported
+            warn "The NVIDIA driver does not allow changing the power limit on $name; GPU_POWER_LIMIT=$want was skipped and the CPU limits still apply."
+            ;;
+        unavailable)
+            GPU_POWER_APPLIED=unavailable
+            warn "GPU_POWER_LIMIT was skipped: nvidia-smi could not reach the nvidia driver (exit 9); the CPU limits still apply."
+            ;;
+        refused)
+            GPU_POWER_APPLIED=refused
+            gpu_problem "the driver rejected GPU_POWER_LIMIT=$want"
+            ;;
+        failed)
+            GPU_POWER_APPLIED=no
+            if (( rc == 124 )); then
+                gpu_problem "nvidia-smi did not answer within 10 s while setting GPU_POWER_LIMIT=$want"
+            else
+                gpu_problem "nvidia-smi could not set GPU_POWER_LIMIT=$want (exit $rc)"
+            fi
+            ;;
+        *)
+            got="$(gpu_read_power_limit)"
+            if [[ -n "$got" ]] && values_match "$got" "$want"; then
+                GPU_POWER_APPLIED=yes
+                info "NVIDIA GPU power limit: $want W (driver range $(gpu_power_range))"
+            elif [[ -n "$got" ]]; then
+                GPU_POWER_APPLIED=no
+                gpu_problem "GPU power limit wanted $want W, reads $(nv_human "$got") W"
+            else
+                GPU_POWER_APPLIED=no
+                gpu_problem "GPU power limit wanted $want W, but power.limit could not be read back"
+            fi
+            ;;
+    esac
+    case "$GPU_POWER_APPLIED" in
+        unsupported|unavailable|refused)
+            GR_BUS="$old_bus" GR_POWER="$old_power" GR_PRIOR="$old_prior" GR_SET_AT="$old_set_at"
+            gpu_record_write || true
+            ;;
+    esac
+}
+
+gpu_set_clock() {
+    local name="$1" want="$GPU_CLOCK_MAX" floor="$NV_SUPPORTED_MIN_MHZ" ceiling="$NV_MAX_CLOCK_MHZ" problem out rc=0
+    local old_bus="$GR_BUS" old_clock="$GR_CLOCK" old_set_at="$GR_SET_AT" reason
+    if [[ -n "$NV_SUPPORTED_RC" && "$NV_SUPPORTED_RC" != 0 ]]; then
+        GPU_CLOCK_APPLIED=unavailable
+        reason="nvidia-smi could not query the GPU (exit $NV_SUPPORTED_RC)"
+        [[ "$NV_SUPPORTED_RC" != 124 ]] || reason="nvidia-smi did not answer within 5 s"
+        warn "GPU_CLOCK_MAX was skipped: $reason; the CPU limits still apply."
+        return 0
+    fi
+    if [[ -z "$floor" || -z "$ceiling" ]]; then
+        GPU_CLOCK_APPLIED=unsupported
+        warn "GPU_CLOCK_MAX=$want was skipped: the driver reports no clock range for this GPU; the CPU limits still apply."
+        return 0
+    fi
+    if problem="$(gpu_clock_range_problem "$want")"; then
+        GPU_CLOCK_APPLIED=refused
+        gpu_problem "$problem"
+        return 0
+    fi
+    GR_BUS="$NV_BUS_RAW" GR_CLOCK="$want" GR_SET_AT="$(gpu_now)"
+    if ! gpu_record_write quiet; then
+        GR_BUS="$old_bus" GR_CLOCK="$old_clock" GR_SET_AT="$old_set_at"
+        GPU_CLOCK_APPLIED=unavailable
+        gpu_record_unwritable "GPU_CLOCK_MAX=$want"
+        return 0
+    fi
+    out="$(nvidia_smi_run 10 -i "$NV_BUS_RAW" -lgc "$floor,$want" 2>&1)" || rc=$?
+    case "$(gpu_write_class "$out" "$rc")" in
+        unsupported)
+            GPU_CLOCK_APPLIED=unsupported
+            warn "The NVIDIA driver does not allow locking the graphics clock on $name; GPU_CLOCK_MAX=$want was skipped and the CPU limits still apply."
+            ;;
+        unavailable)
+            GPU_CLOCK_APPLIED=unavailable
+            warn "GPU_CLOCK_MAX was skipped: nvidia-smi could not reach the nvidia driver (exit 9); the CPU limits still apply."
+            ;;
+        refused)
+            GPU_CLOCK_APPLIED=refused
+            gpu_problem "the driver rejected GPU_CLOCK_MAX=$want"
+            ;;
+        ok)
+            if grep -q 'GPU clocks set to' <<<"$out"; then
+                GPU_CLOCK_APPLIED=accepted
+                info "NVIDIA GPU clock cap: $want MHz (driver range $floor-$ceiling MHz)"
+            else
+                GPU_CLOCK_APPLIED=no
+                gpu_problem "nvidia-smi did not confirm the GPU clock cap"
+            fi
+            ;;
+        *)
+            GPU_CLOCK_APPLIED=no
+            gpu_problem "nvidia-smi did not confirm the GPU clock cap"
+            ;;
+    esac
+    case "$GPU_CLOCK_APPLIED" in
+        unsupported|unavailable|refused)
+            GR_BUS="$old_bus" GR_CLOCK="$old_clock" GR_SET_AT="$old_set_at"
+            gpu_record_write || true
+            ;;
+    esac
+}
+
+gpu_restore_failed() {
+    warn "Could not restore the NVIDIA GPU $1 this tool set; it stays until the next apply or a reboot."
+}
+
+gpu_restore_power() {
+    local default out got rc=0
+    GPU_POWER_APPLIED=restore_failed
+    if [[ -z "$NV_DEFAULT_W" ]]; then
+        gpu_restore_failed 'power limit'
+        return 0
+    fi
+    default="$(nv_human "$NV_DEFAULT_W")"
+    out="$(nvidia_smi_run 10 -i "$NV_BUS_RAW" -pl "$default" 2>&1)" || rc=$?
+    if [[ "$(gpu_write_class "$out" "$rc")" == ok ]]; then
+        got="$(gpu_read_power_limit)"
+        if [[ -n "$got" ]] && values_match "$got" "$default"; then
+            GPU_POWER_APPLIED=restored
+            info "NVIDIA GPU power limit restored to the driver default $default W."
+            GR_POWER="" GR_PRIOR=""
+            gpu_record_write || true
+            return 0
+        fi
+    fi
+    gpu_restore_failed 'power limit'
+}
+
+gpu_restore_clock() {
+    local out rc=0
+    out="$(nvidia_smi_run 10 -i "$NV_BUS_RAW" -rgc 2>&1)" || rc=$?
+    if [[ "$(gpu_write_class "$out" "$rc")" == ok ]]; then
+        GPU_CLOCK_APPLIED=restored
+        info "NVIDIA GPU clock cap removed."
+        GR_CLOCK=""
+        gpu_record_write || true
+        return 0
+    fi
+    GPU_CLOCK_APPLIED=restore_failed
+    gpu_restore_failed 'clock cap'
+}
+
+# The last step of an apply, after every CPU limit is in place. It never dies: a value the
+# driver refuses or that does not read back lands in GPU_PROBLEMS, and the apply ends
+# partial; an unsupported control or an unavailable GPU is a warning.
+apply_gpu() {
+    local dry_run="$1" profile="$2" power_restore=0 clock_restore=0 reason keys name
+    GPU_POWER_APPLIED=unchanged GPU_CLOCK_APPLIED=unchanged GPU_PROBLEMS=""
+    if ! gpu_record_read; then
+        warn "Ignoring $STATE_DIR/gpu-limits.env: it is a symlink, not a regular file or not in the form this tool writes, so no NVIDIA GPU limit is restored from it."
+    fi
+    # legion-powerbench ladders keep the GPU as the running profile set it.
+    if [[ "$profile" != powerbench-* ]]; then
+        [[ -n "$GPU_POWER_LIMIT" || -z "$GR_POWER" ]] || power_restore=1
+        [[ -n "$GPU_CLOCK_MAX" || -z "$GR_CLOCK" ]] || clock_restore=1
+    fi
+    [[ -n "$GPU_POWER_LIMIT$GPU_CLOCK_MAX" ]] || (( power_restore + clock_restore > 0 )) || return 0
+
+    if [[ "$dry_run" == 1 ]]; then
+        [[ -z "$GPU_POWER_LIMIT" ]] || \
+            printf 'DRY RUN: would set the NVIDIA GPU power limit to %s W after checking the driver range\n' "$GPU_POWER_LIMIT"
+        [[ -z "$GPU_CLOCK_MAX" ]] || \
+            printf 'DRY RUN: would set the NVIDIA GPU clock cap to %s MHz after checking the driver range\n' "$GPU_CLOCK_MAX"
+        (( power_restore == 0 )) || printf 'DRY RUN: would restore the NVIDIA GPU power limit this tool set\n'
+        (( clock_restore == 0 )) || printf 'DRY RUN: would restore the NVIDIA GPU clock cap this tool set\n'
+        return 0
+    fi
+
+    nvidia_probe 1
+    reason="$(gpu_unavailable_reason)"
+    if [[ -n "$reason" ]]; then
+        keys="$(gpu_set_keys)"
+        if [[ -n "$keys" ]]; then
+            [[ -z "$GPU_POWER_LIMIT" ]] || GPU_POWER_APPLIED=unavailable
+            [[ -z "$GPU_CLOCK_MAX" ]] || GPU_CLOCK_APPLIED=unavailable
+            if [[ "$keys" == *" and "* ]]; then
+                warn "$keys were skipped: $reason; the CPU limits still apply."
+            else
+                warn "$keys was skipped: $reason; the CPU limits still apply."
+            fi
+        fi
+        if (( power_restore == 1 )); then
+            GPU_POWER_APPLIED=restore_failed
+            gpu_restore_failed 'power limit'
+        fi
+        if (( clock_restore == 1 )); then
+            GPU_CLOCK_APPLIED=restore_failed
+            gpu_restore_failed 'clock cap'
+        fi
+        return 0
+    fi
+
+    name="${NV_NAME:-the NVIDIA GPU}"
+    [[ -z "$GPU_CLOCK_MAX" ]] || nvidia_supported_clocks
+    if [[ -n "$GPU_POWER_LIMIT" ]]; then
+        gpu_set_power "$name"
+    elif (( power_restore == 1 )); then
+        gpu_restore_power
+    fi
+    if [[ -n "$GPU_CLOCK_MAX" ]]; then
+        gpu_set_clock "$name"
+    elif (( clock_restore == 1 )); then
+        gpu_restore_clock
+    fi
+    return 0
+}
+
+gpu_set_json() {
+    if ! gpu_record_read || [[ -z "$GR_POWER$GR_CLOCK" ]]; then
+        printf 'null'
+        return 0
+    fi
+    printf '{"power_limit_w":%s,"clock_max_mhz":%s,"bus_id":"%s","set_at":"%s"}' \
+        "$(nv_json_number "$GR_POWER")" "$(nv_json_number "$GR_CLOCK")" \
+        "$(json_escape "$GR_BUS")" "$(json_escape "$GR_SET_AT")"
 }
 
 nv_json_number() {
@@ -2038,9 +2496,11 @@ profile_json() {
         "$(json_escape "$name")" "$active" "$(json_escape "$PROFILE_DESCRIPTION")"
     printf ',"stapm_w":%s,"slow_w":%s,"fast_w":%s,"temp_c":%s' \
         "$STAPM_W" "$SLOW_W" "$FAST_W" "$TEMP_C"
-    printf ',"power_profile":"%s","min_freq_mhz":"%s","max_freq_mhz":"%s","boost":"%s","epp":"%s"}' \
+    printf ',"power_profile":"%s","min_freq_mhz":"%s","max_freq_mhz":"%s","boost":"%s","epp":"%s"' \
         "$(json_escape "$POWER_PROFILE")" "$(json_escape "$MIN_FREQ_MHZ")" \
         "$(json_escape "$MAX_FREQ_MHZ")" "$(json_escape "$BOOST")" "$(json_escape "$EPP")"
+    printf ',"gpu_power_limit_w":%s,"gpu_clock_max_mhz":%s}' \
+        "$(nv_json_number "$GPU_POWER_LIMIT")" "$(nv_json_number "$GPU_CLOCK_MAX")"
 }
 
 state_records() {
@@ -2206,6 +2666,7 @@ cmd_status_json() {
     printf ',"last_apply":%s' "$(last_apply_json)"
     printf ',"live_limits":%s' "$(live_limits_json)"
     printf ',"gpu":%s' "$(gpu_json)"
+    printf ',"gpu_set":%s' "$(gpu_set_json)"
 
     printf ',"profiles":['
     local files=("$PROFILES_DIR"/*.conf) file name active first=1
@@ -2263,6 +2724,9 @@ cmd_status() {
     printf 'RyzenAdj:        %s\n' "${STATUS_RYZENADJ:-not found}"
     printf 'GPU:             %s\n' "$(gpu_status_text)"
     show_frequency_summary
+    if gpu_record_read && [[ -n "$GR_POWER$GR_CLOCK" ]]; then
+        printf 'GPU limits set:  %s (by legion-powerctl, until reboot)\n' "$(gpu_set_summary)"
+    fi
 
     if [[ -n "$STATUS_SERVICE_ENABLED" ]]; then
         printf 'Boot service:    %s / %s\n' "$STATUS_SERVICE_ENABLED" "$STATUS_SERVICE_ACTIVE"
@@ -2440,6 +2904,112 @@ doctor_gpu_rows() {
         doctor_line OK GPU-mode "unknown: no connected internal panel (eDP) found"
     fi
     doctor_line OK GPU-firmware "$(nv_firmware_detail)"
+}
+
+doctor_gpu_limits_warn() {
+    doctor_line WARN GPU-limits "$1"
+    GPU_LIMITS_WARNINGS=1
+}
+
+doctor_gpu_limits_fail() {
+    if [[ "$DOCTOR_BEFORE_ENABLE" == 1 ]]; then
+        doctor_gpu_limits_warn "$1; enabling the service applies it"
+    else
+        doctor_line FAIL GPU-limits "$1; re-run 'legion-powerctl apply'"
+        GPU_LIMITS_FAILURES=1
+    fi
+}
+
+# The active profile's GPU keys against the record and what doctor_gpu_rows already read;
+# it runs no nvidia-smi of its own. The first matching row wins.
+doctor_gpu_limits_row() {
+    local keys smi records record problem missing="" verb=is
+    local -a out_of_range=() skipped=()
+    local -A applied=()
+    GPU_LIMITS_WARNINGS=0 GPU_LIMITS_FAILURES=0
+    try_load_profile "$ACTIVE_PROFILE" || return 0
+    gpu_record_read || true
+
+    if [[ -z "$GPU_POWER_LIMIT$GPU_CLOCK_MAX" ]]; then
+        if [[ -z "$GR_POWER$GR_CLOCK" ]]; then
+            doctor_line OK GPU-limits "untouched: the active profile sets no GPU limit"
+        else
+            doctor_gpu_limits_warn "$(gpu_set_summary) is still set by an earlier apply; applying '$ACTIVE_PROFILE' restores the driver defaults"
+        fi
+        return 0
+    fi
+    keys="$(gpu_set_keys)"
+    smi="$(resolve_nvidia_smi)"
+    if [[ -z "$smi" || ! -x "$smi" ]]; then
+        doctor_gpu_limits_warn "the active profile sets $keys but no root-owned nvidia-smi was found in /usr/bin or /usr/local/bin; apply skips them"
+        return 0
+    fi
+
+    if [[ -n "$GPU_POWER_LIMIT" && -n "$NV_MIN_W" && -n "$NV_MAX_W" ]] && \
+            problem="$(gpu_power_range_problem "$GPU_POWER_LIMIT")"; then
+        out_of_range+=("$problem")
+    fi
+    if [[ -n "$GPU_CLOCK_MAX" && -n "$NV_SUPPORTED_MIN_MHZ" && -n "$NV_MAX_CLOCK_MHZ" ]] && \
+            problem="$(gpu_clock_range_problem "$GPU_CLOCK_MAX")"; then
+        out_of_range+=("$problem")
+    fi
+    if (( ${#out_of_range[@]} > 0 )); then
+        doctor_line FAIL GPU-limits "$(join_with '; ' "${out_of_range[@]}")"
+        GPU_LIMITS_FAILURES=1
+        return 0
+    fi
+
+    if records="$(last_apply_records)"; then
+        while IFS= read -r record; do
+            [[ -z "$record" ]] || applied[${record%%=*}]="${record#*=}"
+        done <<<"$records"
+    fi
+    if [[ "${applied[PROFILE]:-}" == "$ACTIVE_PROFILE" ]]; then
+        [[ -z "$GPU_POWER_LIMIT" || "${applied[GPU_POWER_APPLIED]:-}" != unsupported ]] || \
+            skipped+=("the driver does not allow changing the power limit on this GPU; GPU_POWER_LIMIT is skipped")
+        [[ -z "$GPU_CLOCK_MAX" || "${applied[GPU_CLOCK_APPLIED]:-}" != unsupported ]] || \
+            skipped+=("the driver does not allow changing the clock cap on this GPU; GPU_CLOCK_MAX is skipped")
+        if (( ${#skipped[@]} > 0 )); then
+            doctor_gpu_limits_warn "$(join_with '; ' "${skipped[@]}")"
+            return 0
+        fi
+        [[ -z "$GPU_POWER_LIMIT" || "${applied[GPU_POWER_APPLIED]:-}" != unavailable ]] || \
+            skipped+=("GPU_POWER_LIMIT was skipped at the last apply: the GPU was unavailable (see the GPU row)")
+        [[ -z "$GPU_CLOCK_MAX" || "${applied[GPU_CLOCK_APPLIED]:-}" != unavailable ]] || \
+            skipped+=("GPU_CLOCK_MAX was skipped at the last apply: the GPU was unavailable (see the GPU row)")
+        if (( ${#skipped[@]} > 0 )); then
+            doctor_gpu_limits_warn "$(join_with '; ' "${skipped[@]}")"
+            return 0
+        fi
+    fi
+
+    [[ -z "$GPU_POWER_LIMIT" || "$GR_POWER" == "$GPU_POWER_LIMIT" ]] || missing="GPU_POWER_LIMIT"
+    if [[ -n "$GPU_CLOCK_MAX" && "$GR_CLOCK" != "$GPU_CLOCK_MAX" ]]; then
+        [[ -z "$missing" ]] || verb=are
+        missing+="${missing:+ and }GPU_CLOCK_MAX"
+    fi
+    if [[ -n "$missing" ]]; then
+        doctor_gpu_limits_fail "$missing $verb not applied"
+        return 0
+    fi
+    if [[ -n "$GPU_CLOCK_MAX" && "${applied[PROFILE]:-}" == "$ACTIVE_PROFILE" && \
+            "${applied[GPU_CLOCK_APPLIED]:-}" == no ]]; then
+        doctor_gpu_limits_fail "nvidia-smi did not confirm the GPU clock cap"
+        return 0
+    fi
+    if [[ "$NV_STATE" != active ]]; then
+        doctor_line OK GPU-limits "$(gpu_set_summary); not read back: the GPU state is ${NV_STATE:-absent}"
+        return 0
+    fi
+    if [[ -n "$GR_POWER" && -n "$NV_LIMIT_W" ]] && ! values_match "$NV_LIMIT_W" "$GR_POWER"; then
+        doctor_gpu_limits_fail "power limit wanted $GR_POWER W, reads $(nv_human "$NV_LIMIT_W") W"
+        return 0
+    fi
+    if [[ -n "$GR_POWER" && -z "$NV_LIMIT_W" ]]; then
+        doctor_line OK GPU-limits "$(gpu_set_summary); not read back: nvidia-smi did not report power.limit"
+        return 0
+    fi
+    doctor_line OK GPU-limits "in force: $(gpu_set_summary ' accepted by the driver')"
 }
 
 cmd_doctor() {
@@ -2676,6 +3246,9 @@ cmd_doctor() {
 
     doctor_gpu_rows "$systemctl_bin"
     warnings=$(( warnings + GPU_DOCTOR_WARNINGS ))
+    doctor_gpu_limits_row
+    warnings=$(( warnings + GPU_LIMITS_WARNINGS ))
+    failures=$(( failures + GPU_LIMITS_FAILURES ))
 
     if [[ -n "$systemctl_bin" && -x "$systemctl_bin" ]]; then
         doctor_line OK systemd "$systemctl_bin"

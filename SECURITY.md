@@ -104,9 +104,14 @@ grant does not authorize it. The GUI confirms the reset and any discarded edits.
   `doctor` and `status` run it too, so the same check protects them.
 - **`nvidia-smi` is never looked up on `PATH` either.** Whoever runs the CLI, it
   considers only `/usr/bin/nvidia-smi` and `/usr/local/bin/nvidia-smi`, under the
-  same ownership check, and runs it only with `--query-gpu` or
-  `--query-supported-clocks`. `LEGION_POWERCTL_NVIDIA_SMI_BIN` works only in the
-  test harness.
+  same ownership check. Read-only commands run it only with `--query-gpu` or
+  `--query-supported-clocks`. An apply, as root and under the power-operation lock,
+  adds only `-i`, `-pl`, `-lgc` and `-rgc`, each within the range the driver reports
+  and under a timeout, and never memory clocks, offsets, persistence mode, MIG or a
+  reset. The record of what it set, `/run/legion-powerctl/gpu-limits.env`, is written
+  atomically, a symlinked or malformed record is never restored from, and its values
+  are checked and stripped of control characters on read.
+  `LEGION_POWERCTL_NVIDIA_SMI_BIN` works only in the test harness.
 - **As root, `powerprofilesctl` and `systemctl` are not looked up on `PATH`
   either.** They come from `/usr/local/sbin`, `/usr/local/bin`, `/usr/sbin`,
   `/usr/bin`, `/sbin` or `/bin`, under the same ownership check. An

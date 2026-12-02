@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 
+import dataclasses
 import json
 import os
 import re
@@ -25,6 +26,7 @@ GPU_KEYS = [
 ]
 GPU_DOCTOR_LABELS = (
     "GPU", "GPU-services", "GPU-power-limit", "GPU-clocks", "GPU-mode", "GPU-firmware",
+    "GPU-limits",
 )
 
 
@@ -168,7 +170,12 @@ class CliContractTest(unittest.TestCase):
             key: value
             for key, _, value in re.findall(r'^\s*(\w+)=("?)(.*?)\2$', block.group(1), re.M)
         }
-        self.assertEqual(len(cli_defaults), 10, cli_defaults)
+        self.assertEqual(len(cli_defaults), 12, cli_defaults)
+        self.assertEqual(
+            {key: value for key, value in cli_defaults.items() if key.startswith("GPU_")},
+            {"GPU_POWER_LIMIT": "", "GPU_CLOCK_MAX": ""},
+            "a new profile must leave the GPU untouched",
+        )
         draft = model.Profile(name="draft")
         self.assertEqual(
             {
@@ -182,7 +189,11 @@ class CliContractTest(unittest.TestCase):
                 "BOOST": draft.boost,
                 "EPP": draft.epp,
             },
-            {key: value for key, value in cli_defaults.items() if key != "PROFILE_DESCRIPTION"},
+            {
+                key: value
+                for key, value in cli_defaults.items()
+                if key != "PROFILE_DESCRIPTION" and not key.startswith("GPU_")
+            },
         )
 
     def test_the_balanced_plus_ceiling_is_the_cli_ceiling(self):
@@ -325,10 +336,53 @@ class CliContractTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         real = json.loads(proc.stdout)
         keys = list(real)
-        self.assertEqual(keys.index("gpu") + 1, keys.index("profiles"), "gpu must precede profiles")
+        self.assertEqual(keys.index("gpu") + 1, keys.index("gpu_set"), "gpu must precede gpu_set")
+        self.assertEqual(
+            keys.index("gpu_set") + 1, keys.index("profiles"), "gpu_set must precede profiles"
+        )
         self.assertEqual(list(real["gpu"]), GPU_KEYS)
         self.assertEqual(real["gpu"]["state"], "active")
         self.assertEqual(model.parse_status(proc.stdout).active_profile, "balanced-plus")
+
+    def test_a_gui_save_keeps_the_gpu_keys_it_does_not_edit(self):
+        (self.profiles / "gpu.conf").write_text(
+            "STAPM_W=50\nSLOW_W=55\nFAST_W=60\nTEMP_C=80\n"
+            "GPU_POWER_LIMIT=120\nGPU_CLOCK_MAX=1900\n"
+        )
+        status = model.parse_status(self.run_cli("status", "--json").stdout)
+        profile = next(p for p in status.profiles if p.name == "gpu")
+        self.assertTrue(profile.valid)
+        proc = self.run_cli(*model.build_configure_args(dataclasses.replace(profile, stapm_w=45)))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        lines = (self.profiles / "gpu.conf").read_text().splitlines()
+        self.assertIn("STAPM_W=45", lines)
+        self.assertIn("GPU_POWER_LIMIT=120", lines)
+        self.assertIn("GPU_CLOCK_MAX=1900", lines)
+
+    def test_status_carries_the_gpu_keys_of_each_profile_and_the_limits_set(self):
+        proc = self.run_cli(
+            "configure", "gpu", "--stapm", "50", "--slow", "55", "--fast", "60", "--temp", "80",
+            "--gpu-power-limit", "150", "--gpu-clock-max", "1800",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        real = json.loads(self.run_cli("status", "--json").stdout)
+        self.assertIn("gpu_set", real)
+        self.assertIsNone(real["gpu_set"])
+        profiles = {p["name"]: p for p in real["profiles"]}
+        for name in ("balanced-plus", "quiet"):
+            self.assertIsNone(profiles[name]["gpu_power_limit_w"], name)
+            self.assertIsNone(profiles[name]["gpu_clock_max_mhz"], name)
+        self.assertEqual(profiles["gpu"]["gpu_power_limit_w"], 150)
+        self.assertEqual(profiles["gpu"]["gpu_clock_max_mhz"], 1800)
+
+        proc = self.run_cli("apply", "gpu")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        real = json.loads(self.run_cli("status", "--json").stdout)
+        self.assertEqual(real["gpu_set"]["power_limit_w"], 150)
+        self.assertEqual(real["gpu_set"]["clock_max_mhz"], 1800)
+        self.assertEqual(real["last_apply"]["gpu_power_applied"], "yes")
+        self.assertEqual(real["last_apply"]["gpu_clock_applied"], "accepted")
+        self.assertEqual(model.parse_status(json.dumps(real)).last_apply["profile"], "gpu")
 
     def test_the_default_root_doctor_prints_every_gpu_row(self):
         report = model.parse_doctor(self.run_cli("doctor").stdout, 0)

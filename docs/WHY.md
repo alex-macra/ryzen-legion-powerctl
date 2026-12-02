@@ -17,8 +17,9 @@ alone could not do, while the shared cooler keeps headroom for the GPU. An earli
 sustained load, so the sustained budget came down and the ceiling is now adjustable
 in steps up to 82 °C.
 
-This tool does not raise GPU power limits, so any GPU benefit is indirect. The
-observations above come from one Lenovo Legion Pro 7 with a Ryzen 9 9955HX3D and are
+The shipped profiles leave the GPU untouched, so any GPU benefit is indirect. A profile
+can cap the GPU through its driver (see below), but nothing raises it beyond the range the
+driver reports. The observations above come from one Lenovo Legion Pro 7 with a Ryzen 9 9955HX3D and are
 informal, not controlled benchmarks. Windows may have a similar trade-off, but
 neither the project nor this profile has been tested there. Treat `balanced-plus` as
 a starting point and measure it on your own hardware; [TUNING.md](TUNING.md) gives the
@@ -41,17 +42,32 @@ accelerate that work.
 AMD's DPTCi driver, proposed on LKML in March 2026, targets the same knobs
 generically and may become a second native backend.
 
-## Measuring is in scope; controlling the GPU is not
+## Measuring the GPU, and limiting it only through the driver
 
 Reading the machine and changing it are different acts with different risk, and the
 project treats them differently.
 
-`legion-powerbench` reads temperature, package power, fan speed and GPU telemetry, and
-[TUNING.md](TUNING.md) documents the GPU controls that exist on this class of hardware,
-including `nvidia-smi -pl` and the `lenovo-wmi-gamezone` cTGP and PPAB attributes. None
-of that is a step toward writing them. It is there because a CPU number measured without
-the GPU beside it cannot be interpreted: the two share one envelope, and a CPU limit that
-helps a compile can cost frames in a game.
+`legion-powerbench` reads temperature, package power, fan speed and GPU telemetry and
+never writes GPU state. It does so because a CPU number measured without the GPU beside
+it cannot be interpreted: the two share one envelope, and a CPU limit that helps a
+compile can cost frames in a game.
+
+A profile may also cap the NVIDIA GPU, with `GPU_POWER_LIMIT` and `GPU_CLOCK_MAX`. The
+boundary is narrow on purpose:
+
+- Limits go only through the NVIDIA driver's own interface, `nvidia-smi -pl` and
+  `nvidia-smi -lgc`, and only within the range the driver reports at apply time. A value
+  outside it is refused before anything is written.
+- No voltage or clock offsets, no memory clocks, no overclock beyond the driver's range,
+  no fan EC writes, no VBIOS changes, no writes to Lenovo's cTGP or PPAB firmware
+  attributes (they stay read-only), and no persistence-mode changes.
+- The tool restores only a limit its own record says it set, and the driver forgets both
+  limits at a reboot or a driver reload anyway. A restore sets the driver's default power
+  limit and clears any graphics clock lock, not the exact state before the first set.
+
+GeForce laptop drivers commonly refuse `nvidia-smi -pl` as not supported, including on
+recent Legions. When the driver refuses a control, the key is skipped with a warning and
+the CPU limits still apply; it is not an error.
 
 The harness is also a separate binary rather than a `legion-powerctl` subcommand. The
 polkit policy pins `exec.path` to the CLI, so a long-running, load-generating subcommand
@@ -60,8 +76,9 @@ unprivileged and asks the CLI for anything that needs privilege.
 
 ## What this will not become
 
-No fan EC writes, no GPU power modification, no voltage offsets, no VBIOS changes,
-and no resident daemon or periodic enforcement. Those carry different risk and
+No fan EC writes, no GPU limit beyond the driver's own range or interface, no voltage
+or clock offsets, no Lenovo cTGP or PPAB writes, no persistence-mode changes, no VBIOS
+changes, and no resident daemon or periodic enforcement. Those carry different risk and
 support characteristics and should not hide behind a generic CPU-limit profile.
 
 A suspend and resume reapply hook is a plausible future feature, but only as an

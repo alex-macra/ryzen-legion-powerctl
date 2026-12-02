@@ -43,9 +43,10 @@ legion-powerbench doctor                            # what telemetry this machin
 
 - The STAPM sustained package-power limit, the slow and fast PPT limits, and the Tctl temperature ceiling
 - Optionally the `powerprofilesctl` policy, the CPUFreq range, CPU boost, and the AMD P-State EPP preference
+- Optionally an NVIDIA GPU power limit and graphics clock cap, set only through `nvidia-smi` and only within the range the driver reports
 - Boot persistence, as a single systemd one-shot with no daemon and no timer
 
-It does not undervolt, raise GPU or NVIDIA wattage, flash a VBIOS, write Lenovo EC fan tables, or poll in the background.
+It does not undervolt, overclock, set a GPU limit outside the range the NVIDIA driver reports, apply GPU voltage or clock offsets, change NVIDIA persistence mode, write the Lenovo cTGP or PPAB firmware attributes, flash a VBIOS, write Lenovo EC fan tables, or poll in the background.
 
 ## Profiles
 
@@ -59,6 +60,8 @@ Profiles are plain `KEY=VALUE` files in `/etc/legion-powerctl/profiles.d/`, pars
 | `performance-capped` | 65 / 70 / 75 W | 85 °C | Sustained performance under a firm cap |
 
 Validation accepts 5-200 W and 50-100 °C and requires `STAPM_W <= SLOW_W <= FAST_W`. Those are sanity bounds, not a safe range: 200 W is far outside any Legion's power delivery. Stay at or below your machine's stock envelope unless you know exactly why you are not. [docs/PROFILES.md](docs/PROFILES.md) documents every field.
+
+Two optional keys, `GPU_POWER_LIMIT` and `GPU_CLOCK_MAX`, cap the NVIDIA GPU; the shipped profiles leave them empty, which leaves the GPU untouched. See [NVIDIA GPU limits](docs/PROFILES.md#nvidia-gpu-limits).
 
 `balanced-plus` has a 82 °C ceiling cap in the CLI and GUI, starting at 72 °C. Its 70 W
 sustained limit was chosen on a Legion Pro 7 16ARX10; an earlier 87/92/102 W version held

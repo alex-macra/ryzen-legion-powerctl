@@ -24,7 +24,8 @@ _legion_powerctl_complete() {
         apply)             opts='--dry-run --boot' ;;
         repair)            opts='--dry-run' ;;
         configure)         opts='--stapm --slow --fast --temp --power-profile --min-mhz
-                                 --max-mhz --boost --epp --description --select --apply' ;;
+                                 --max-mhz --boost --epp --gpu-power-limit --gpu-clock-max
+                                 --description --select --apply' ;;
         select)            opts='--apply' ;;
         delete|enable)     opts='--force' ;;
         status)            opts='--json --waybar' ;;

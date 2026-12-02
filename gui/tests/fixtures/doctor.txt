@@ -19,6 +19,7 @@ OK    GPU-power-limit          enforced 175 W, requested 175 W, default 80 W, ra
 OK    GPU-clocks               graphics 2610 MHz now, 3090 MHz design max, supported 210-3090 MHz; clock lock: untested, this check never writes
 OK    GPU-mode                 hybrid: the internal panel is driven by the AMD GPU at 0000:06:00.0
 OK    GPU-firmware             lenovo-wmi-gamezone loaded; lenovo-wmi-other: 3 attributes, none for the GPU; read only
+OK    GPU-limits               untouched: the active profile sets no GPU limit
 OK    systemd                  /usr/bin/systemctl
 
 Doctor result: 0 failure(s), 3 warning(s).

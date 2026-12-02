@@ -90,6 +90,37 @@ Accepted values:
 
 EPP is a preference hint used by `amd-pstate-epp`; it is not a hard wattage limit. Leave it as `unchanged` unless there is a specific reason to override the value selected by the desktop power-profile service.
 
+## NVIDIA GPU limits
+
+Both keys are optional. Empty or absent means the GPU is left untouched, and every shipped profile leaves both empty. Set them with `configure NAME --gpu-power-limit W --gpu-clock-max MHz`; an empty argument (`--gpu-power-limit ''`) clears a key. The GUI does not edit them yet, and saving a profile from it keeps them.
+
+### `GPU_POWER_LIMIT`
+
+The NVIDIA GPU power limit, in whole watts. The profile accepts 1 to 1000; the real bound is the range the driver reports at apply time (`power.min_limit` to `power.max_limit`). The tool sets it with `nvidia-smi -pl` and reads `power.limit` back.
+
+### `GPU_CLOCK_MAX`
+
+A cap on the NVIDIA graphics clock, in whole MHz. The profile accepts 100 to 10000; at apply time it must lie between the lowest graphics clock the driver supports and `clocks.max.gr`, the design maximum. The tool locks the clock range to `<lowest supported>,<cap>` with `nvidia-smi -lgc`, so the GPU can still idle down. No query field reports a clock lock, so the best outcome is the driver's own confirmation, recorded as `accepted`.
+
+In discrete-GPU (MUX) mode the NVIDIA GPU also draws the desktop, so a low clock cap makes the whole desktop sluggish, not only games.
+
+### How they are applied
+
+- The GPU step runs last, after every CPU limit is in place, under the same power-operation lock, through a root-owned `nvidia-smi` in `/usr/bin` or `/usr/local/bin` only.
+- A value outside the driver's range is refused before anything is written. That, a value the driver rejects, or a power limit that does not read back makes the apply `RESULT=partial` and exit 1, with the CPU limits and the other key still applied.
+- A control the driver reports as not supported is a warning that skips only that key; GeForce laptop drivers commonly refuse `-pl`. No NVIDIA GPU, no driver, no `nvidia-smi`, no answer within 5 s, or more than one NVIDIA GPU is a warning that skips both keys. If only the supported-clocks query fails or does not answer within 5 s, the warning skips `GPU_CLOCK_MAX` alone, recorded as `unavailable`. The apply still succeeds.
+- What the tool set is recorded in `/run/legion-powerctl/gpu-limits.env`. When a later profile has no value for a key, the tool restores only a key that record holds: the power limit goes back to the driver's default, which can differ from the limit in force before the first set, and `nvidia-smi -rgc` removes any graphics clock lock, including one another tool set after this one. A key that cannot be recorded there is never written: apply skips it with a warning naming the record path.
+- A `powerbench-*` scratch profile never restores, so a `legion-powerbench` ladder runs with the GPU as the running profile set it.
+- Both limits reset when the machine reboots or the nvidia driver reloads. `disable` leaves them set until the next apply or reboot.
+- The last-apply record carries `GPU_POWER_APPLIED` and `GPU_CLOCK_APPLIED`: `unchanged`, `yes`, `accepted`, `no`, `refused`, `unsupported`, `unavailable`, `restored` or `restore_failed`. `status` shows what is set and `doctor` checks it on its `GPU-limits` line; neither changes the GPU.
+
+An example only, not a recommendation; uncomment and adjust after checking the range `legion-powerctl doctor` reports on its `GPU-power-limit` and `GPU-clocks` lines:
+
+```ini
+# GPU_POWER_LIMIT=120
+# GPU_CLOCK_MAX=1800
+```
+
 ## Creating a profile
 
 Profiles are created with `configure` or the wizard - see the README quickstart.

@@ -2556,8 +2556,8 @@ case_doctor_and_status_report_the_nvidia_gpu_read_only() {
     assert_doctor_line OK GPU-firmware \
         'lenovo-wmi-gamezone loaded; lenovo-wmi-other: 3 attributes, none for the GPU; read only' "$report" \
         'doctor did not report the Lenovo firmware attributes'
-    assert_eq 'Limits GPU GPU-services GPU-power-limit GPU-clocks GPU-mode GPU-firmware systemd' \
-        "$(sed -n 's/^\(OK\|WARN\|FAIL\) *\([^ ]*\) .*/\2/p' <<<"$report" | grep -A7 '^Limits$' | tr '\n' ' ' | sed 's/ $//')" \
+    assert_eq 'Limits GPU GPU-services GPU-power-limit GPU-clocks GPU-mode GPU-firmware GPU-limits systemd' \
+        "$(sed -n 's/^\(OK\|WARN\|FAIL\) *\([^ ]*\) .*/\2/p' <<<"$report" | grep -A8 '^Limits$' | tr '\n' ' ' | sed 's/ $//')" \
         'the GPU rows are not one block between Limits and systemd'
 
     json="$(run_cli status --json)"
@@ -2567,7 +2567,7 @@ case_doctor_and_status_report_the_nvidia_gpu_read_only() {
         'the watts were not printed as nvidia-smi printed them'
     assert_contains '"live_limits":{"state":"in_force","source":"live","checked_at":null,"detail":null},"gpu":{' \
         "$json" 'gpu is not right after live_limits'
-    assert_contains '},"profiles":[' "$json" 'gpu is not right before profiles'
+    assert_contains '},"gpu_set":null,"profiles":[' "$json" 'gpu is not right before gpu_set and profiles'
 
     text="$(run_cli status)"
     assert_eq 'GPU:             NVIDIA GeForce RTX 5080 Laptop GPU, 175 W enforced (range 5-175 W), clocks up to 3090 MHz' \
@@ -2630,11 +2630,11 @@ case_a_machine_without_an_nvidia_gpu_reports_none_and_never_runs_nvidia_smi() {
     local calls="$FAKE_ROOT_DIR/nvidia-calls" report rc=0
     rm -rf "$GPU_PCI" "$DRM/card0"
     local -a LEGION_TEST_ENV=(LEGION_FAKE_NVIDIA_SMI_CALLS="$calls")
-    assert_contains '"gpu":null,"profiles":[' "$(run_cli status --json)" 'no NVIDIA device did not give gpu null'
+    assert_contains '"gpu":null,"gpu_set":null,"profiles":[' "$(run_cli status --json)" 'no NVIDIA device did not give gpu null'
     assert_contains 'GPU:             no NVIDIA GPU found' "$(run_cli status)" 'status text did not say there is no GPU'
     report="$(run_cli doctor)" || rc=$?
     assert_eq '0' "$rc" "doctor failed on a machine without an NVIDIA GPU: $report"
-    assert_eq 'GPU GPU-firmware' "$(gpu_rows_of "$report")" 'a machine without an NVIDIA GPU got more than two GPU rows'
+    assert_eq 'GPU GPU-firmware GPU-limits' "$(gpu_rows_of "$report")" 'a machine without an NVIDIA GPU got more than its two GPU rows and GPU-limits'
     assert_doctor_line OK GPU 'no NVIDIA GPU on the PCI bus (a firmware setting that leaves only the integrated GPU also hides it)' \
         "$report" 'doctor did not explain a missing NVIDIA GPU'
     run_cli enable >/dev/null || assert_eq 'enabled' 'refused' 'enable refused an AMD-only machine'
@@ -2654,7 +2654,7 @@ case_a_missing_driver_or_nvidia_smi_is_a_named_state() {
     report="$(run_cli doctor)"
     assert_doctor_line OK GPU 'NVIDIA GPU at 0000:01:00.0; the nvidia driver is not loaded, so nothing more is read' \
         "$report" 'doctor did not report the unloaded driver'
-    assert_eq 'GPU GPU-services GPU-mode GPU-firmware' "$(gpu_rows_of "$report")" \
+    assert_eq 'GPU GPU-services GPU-mode GPU-firmware GPU-limits' "$(gpu_rows_of "$report")" \
         'an unloaded driver printed rows that need nvidia-smi'
     [[ ! -e "$calls" ]] || assert_eq 'never' 'invoked' 'nvidia-smi ran without the nvidia driver'
 
@@ -2690,7 +2690,7 @@ case_a_failing_or_hanging_nvidia_smi_is_unreadable_never_a_failure() {
     assert_eq '0' "$rc" 'a failing nvidia-smi failed doctor'
     assert_doctor_line WARN GPU 'NVIDIA GPU at 0000:01:00.0: nvidia-smi failed: NVIDIA-SMI has failed' "$report" \
         'doctor did not warn with the nvidia-smi message'
-    assert_eq 'GPU GPU-services GPU-mode GPU-firmware' "$(gpu_rows_of "$report")" \
+    assert_eq 'GPU GPU-services GPU-mode GPU-firmware GPU-limits' "$(gpu_rows_of "$report")" \
         'an unreadable GPU printed limit or clock rows'
     assert_contains "Doctor result: 0 failure(s), $(( baseline + 1 )) warning(s)." "$report" \
         'the GPU WARN row did not add one warning to the doctor result'

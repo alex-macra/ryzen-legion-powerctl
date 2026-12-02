@@ -20,7 +20,8 @@ depends=('bash' 'systemd' 'util-linux' 'ryzenadj>=0.19.0' 'python' 'hicolor-icon
 optdepends=('power-profiles-daemon: apply Linux power profiles through powerprofilesctl'
             'ryzen_smu-dkms-git: kernel SMU backend when /dev/mem is blocked, if the driver and PM table support this CPU'
             'pyside6: graphical control panel (legion-powerctl-gui)'
-            'polkit: authentication for privileged GUI and widget actions')
+            'polkit: authentication for privileged GUI and widget actions'
+            'nvidia-utils: NVIDIA GPU limits through nvidia-smi')
 backup=('etc/legion-powerctl/config.conf'
         'etc/legion-powerctl/profiles.d/balanced.conf'
         'etc/legion-powerctl/profiles.d/balanced-plus.conf'

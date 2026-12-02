@@ -25,7 +25,8 @@ polkit policy pins `exec.path` to `/usr/bin/legion-powerctl`, so folding a long-
 load-generating subcommand into it would widen what a retained `auth_admin_keep` grant
 can reach. The harness samples sysfs and `nvidia-smi` unprivileged and shells out to the
 CLI for every change, so it holds no second implementation either. It reads GPU state and
-writes none; see [WHY.md](WHY.md).
+writes none: the only GPU writes are the CLI's own, a profile's optional power limit and
+clock cap through `nvidia-smi`, within the range the driver reports; see [WHY.md](WHY.md).
 
 ## Inside bin/legion-powerctl
 
@@ -42,19 +43,20 @@ the CLI being one copyable file. Instead of directories, the file is divided by
 | Output helpers | `info`/`success`/`warn`/`die` |
 | Usage | the help text |
 | Value predicates | `require_root`, `in_list`, `trim`, `is_uint`, name and description rules |
-| External binaries | resolving `ryzenadj` (newest root-owned binary in `/usr/local/bin` or `/usr/bin` wins), `powerprofilesctl`, `systemctl` |
+| External binaries | resolving `ryzenadj` (newest root-owned binary in `/usr/local/bin` or `/usr/bin` wins), `powerprofilesctl`, `systemctl`, `nvidia-smi` |
 | Configuration and profile loading | `load_global_config`, `load_profile`, `try_load_profile` |
 | Validation | `validate_profile` and the frequency rules |
 | Writing configuration and profiles | `write_global_config`, `write_profile`, `print_profile` |
-| Hardware application | `run_or_print`, `write_sysfs`, and the five `apply_*` steps |
+| Hardware application | `run_or_print`, `write_sysfs`, and the `apply_*` steps, with `apply_gpu` last |
 | Commands: profiles | `apply`, `configure`, `wizard`, `select`, `list`, `show`, `delete` |
 | Status | `collect_status` and the text, JSON and Waybar renderers |
 | Doctor | the diagnostic checks and DMI, lockdown and Secure Boot probes |
 | Commands: the boot service | `enable`, `disable`, `restore-frequency` |
 | Dispatch | `main` |
 
-Every change to the machine passes through `run_or_print` or `write_sysfs`, so a
-dry run has exactly two places to intercept; a command with no dry run of its own
+Every change to the machine passes through `run_or_print` or `write_sysfs`, or for the
+GPU through `apply_gpu`, which prints its own dry run before any `nvidia-smi` call, so a
+dry run has exactly three places to intercept; a command with no dry run of its own
 refuses `LEGION_POWERCTL_DRY_RUN=1` instead. Every file the CLI keeps goes through
 `atomic_write`, which renames a temporary file over the target and refuses a symlink.
 The profile schema is a table rather than four parallel lists, because the reset, the
@@ -141,4 +143,4 @@ RyzenAdj writes volatile hardware state. Persistence is implemented by reapplyin
 
 ## Scope boundaries
 
-The project intentionally avoids fan EC writes, GPU power modification, voltage offsets, VBIOS changes, and automatic periodic enforcement. Those features have different risk and support characteristics and should not be hidden behind a generic CPU-limit profile.
+The project intentionally avoids fan EC writes, GPU limits outside the NVIDIA driver's own interface and reported range, GPU voltage or clock offsets, Lenovo cTGP/PPAB writes, persistence-mode changes, CPU voltage offsets, VBIOS changes, and automatic periodic enforcement. Those features have different risk and support characteristics and should not be hidden behind a generic CPU-limit profile.

@@ -83,7 +83,7 @@ you which one it got. `legion-powerbench doctor` prints the whole ladder.
 | System draw, diagnostic only | `/sys/class/power_supply/BAT*/power_now` | Whole-system, not package. Never stored in `pkg_w` or used for CPU limiter or efficiency conclusions |
 | Effective clock | `turbostat` `Bzy_MHz` | `scaling_cur_freq` under `amd-pstate` is a *request*, not what the core ran at. Do not tune against it |
 | Fan | the first `/sys/class/hwmon/hwmon*/fan[0-9]_input` | Absent unless a Legion platform driver is loaded. Treat as optional |
-| GPU | `nvidia-smi --query-gpu=power.draw,enforced.power.limit,temperature.gpu,utilization.gpu`, first GPU only | Read only. This tool never writes GPU state. `--no-gpu` skips it |
+| GPU | `nvidia-smi --query-gpu=power.draw,enforced.power.limit,temperature.gpu,utilization.gpu`, first GPU only | Read only. legion-powerbench never writes GPU state. `--no-gpu` skips it |
 
 ## 4. The harness
 
@@ -231,16 +231,34 @@ under its own name rather than editing the shipped profile.
 
 ## 8. GPU: what exists, and what this tool does
 
-`legion-powerctl` reads GPU telemetry during measurement and writes no GPU state at all.
-That boundary is deliberate and is not going to move; see [WHY.md](WHY.md).
+`legion-powerbench` reads GPU telemetry during measurement and writes no GPU state. A
+ladder runs every scratch step with the GPU exactly as the running profile left it, so
+the GPU is a constant condition across the steps. The boundary for writing is in
+[WHY.md](WHY.md).
 
-For completeness, the controls that do exist on this class of machine:
+A profile can carry two optional GPU keys, both empty in every shipped profile; see
+[PROFILES.md](PROFILES.md#nvidia-gpu-limits):
 
-- **`nvidia-smi -pl`** sets the GPU power limit within the range `nvidia-smi -q -d POWER`
-  reports. On most laptop GPUs the settable range is narrow or the control is locked by
-  the vendor BIOS.
+- **`GPU_POWER_LIMIT`** (whole watts) is set with `nvidia-smi -pl` after checking it
+  against `power.min_limit` and `power.max_limit`, and read back from `power.limit`. On
+  most laptop GPUs the settable range is narrow or the control is locked by the vendor
+  BIOS; GeForce laptop drivers commonly answer that changing it is not supported, and
+  the key is then skipped with a warning.
+- **`GPU_CLOCK_MAX`** (whole MHz) caps the graphics clock with
+  `nvidia-smi -lgc <lowest supported clock>,<cap>`, so the GPU can still idle down. It
+  must lie between the lowest supported graphics clock and `clocks.max.gr`. The driver
+  confirms the lock, but no query field reports it afterwards.
+
+Both reset at a reboot or a driver reload, and a later profile without the key restores
+the driver default or removes any clock lock, but only for a key this tool set. When
+comparing runs, record whether either key was set; a capped GPU changes how the shared envelope
+is split.
+
+The other controls on this class of machine stay outside the tool:
+
 - **`lenovo-wmi-gamezone`**, mainline since kernel 6.17, exposes SPL/SPPT/FPPT and GPU
-  cTGP/PPAB through `/sys/class/firmware-attributes/`. This is the only path to the
+  cTGP/PPAB through `/sys/class/firmware-attributes/`. `legion-powerctl doctor` lists the
+  GPU attribute names and never writes them. This is the only path to the
   firmware's own limits, including the ones that sit *below* whatever you set with
   RyzenAdj and would show up as the third row of the section 2 table. It appears to be
   gated behind the firmware's "custom" platform profile, and BIOS coverage on 2026 AMD

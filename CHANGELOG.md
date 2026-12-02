@@ -7,6 +7,13 @@ project uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- An apply runs `nvidia-smi` only from a root-owned `/usr/bin` or `/usr/local/bin`,
+  never from `PATH` or an environment variable as root, under the power-operation lock
+  and a timeout, and only with `-i`, `-pl`, `-lgc` and `-rgc` besides the two queries.
+  The GPU limits record is written atomically, and a symlinked or malformed one is never
+  restored from. A GPU key that cannot be recorded there is not written to the driver: it
+  is skipped with a warning naming the record path, while the CPU limits and the other key
+  still apply.
 - `ryzenadj` is no longer looked up on `PATH`. Only `/usr/local/bin/ryzenadj` and
   `/usr/bin/ryzenadj` are considered, and only when root owns them and neither group nor
   others can write them, so an unprivileged `doctor` or the GUI's status poll can no
@@ -299,6 +306,27 @@ project uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Profiles can cap the NVIDIA GPU with two optional keys, `GPU_POWER_LIMIT` (whole
+  watts) and `GPU_CLOCK_MAX` (whole MHz), set with `configure --gpu-power-limit` and
+  `--gpu-clock-max`; empty leaves the GPU untouched, and every shipped profile leaves
+  both empty. Every apply path sets them last, after the CPU limits, under the power
+  lock, through `nvidia-smi -pl` (read back from `power.limit`) and
+  `nvidia-smi -lgc <lowest supported>,<cap>`, only within the range the driver reports
+  at apply time. A value outside that range, one the driver rejects or a power limit that
+  does not read back makes the apply `RESULT=partial` and exit 1 with the CPU limits
+  still applied; a control the driver does not support, or an unavailable GPU, is a
+  warning that skips the key. What the tool set is recorded in
+  `/run/legion-powerctl/gpu-limits.env`, and a later profile without the key restores
+  only that: the driver's default power limit, `nvidia-smi -rgc` for the clock. A
+  `powerbench-*` scratch apply never restores, and a profile without GPU keys and
+  nothing to restore runs no `nvidia-smi` at all. `last-apply.env` gains
+  `GPU_POWER_APPLIED` and `GPU_CLOCK_APPLIED`.
+- `status --json` profiles gain `gpu_power_limit_w` and `gpu_clock_max_mhz`, and the
+  document a `gpu_set` object before `profiles` (null with no record; schema 1,
+  additive); the text `status` gains a `GPU limits set:` line. `doctor` gains a
+  `GPU-limits` row that checks the active profile's keys against the driver's range,
+  the last apply and the live power limit, without running `nvidia-smi` again.
+  `repair` restores and backs up the GPU limits too.
 - `doctor` prints up to six read-only NVIDIA rows after `Limits`: `GPU` (identity and
   driver), `GPU-services` (`nvidia-powerd`, `nvidia-persistenced`, persistence mode),
   `GPU-power-limit` and `GPU-clocks` (each with whether its limit or clock lock looks
@@ -363,6 +391,19 @@ project uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The scope boundary moves: the GPU can now be limited, but only through the NVIDIA
+  driver's own interface and within the range it reports. There are still no overclocks,
+  voltage or clock offsets, memory clocks, persistence-mode changes, VBIOS changes, fan
+  EC writes or Lenovo cTGP/PPAB writes. README, WHY, TUNING, ARCHITECTURE, PROFILES and
+  the man page say so.
+- The boot unit allows the nvidia character major by every name current and older
+  drivers register for it in `/proc/devices` (`DeviceAllow=char-nvidiactl rw`,
+  `DeviceAllow=char-nvidia rw` and `DeviceAllow=char-nvidia-frontend rw`; a name the
+  running driver does not register grants nothing): `/dev/nvidiactl`, `/dev/nvidia0` and
+  the other nodes on that major, while `/dev/nvidia-uvm` and `/dev/nvidia-caps`, on their own
+  majors, stay closed. Its start timeout
+  rises from 30 s to 90 s to cover the `nvidia-smi` calls after the CPU steps. The
+  Arch package lists `nvidia-utils` as an optional dependency.
 - The GUI has a new look: flat hairline cards with one teal accent, a status strip
   across the top, a profile rail that marks the running profile, and **Apply now** pinned
   below the form so it never scrolls away. It is light or dark to follow the desktop's

@@ -138,6 +138,7 @@ assert profiles["dev"] == {
     "stapm_w": 55, "slow_w": 60, "fast_w": 70, "temp_c": 80,
     "power_profile": "balanced", "min_freq_mhz": "stock", "max_freq_mhz": "stock",
     "boost": "on", "epp": "balance_performance",
+    "gpu_power_limit_w": None, "gpu_clock_max_mhz": None,
 }, profiles["dev"]
 assert profiles["unknown"] == {"name": "unknown", "active": False, "valid": False}, profiles
 assert profiles["esc"]["description"] == sys.argv[2], profiles
@@ -492,6 +493,8 @@ assert_completion '--apply' 'select offers no --apply' legion-powerctl select --
 assert_completion '--force' 'delete offers no --force' legion-powerctl delete --
 assert_completion 'balanced' 'the --power-profile enum is not offered' legion-powerctl configure dev --power-profile ''
 assert_completion 'unchanged' 'the --boost enum is not offered' legion-powerctl apply --boost ''
+assert_completion '--gpu-power-limit' 'configure offers no --gpu-power-limit' legion-powerctl configure dev --
+assert_completion '--gpu-clock-max' 'configure offers no --gpu-clock-max' legion-powerctl configure dev --
 
 printf 'Test 34: -h works for the subcommands that consume argv[1] as a profile name\n'
 for subcommand in show list select delete configure wizard status doctor enable disable; do
@@ -627,7 +630,7 @@ assert_eq "$declared_keys_text" "$written_keys" \
     'a written profile no longer carries exactly PROFILE_KEYS, in order'
 
 run_cli apply keytable >/dev/null
-state_keys="$(grep -o '^[A-Z_]*=' "$STATE/last-apply.env" | tr -d '=' | grep -vE '^(PROFILE|RESULT|VERIFIED|BOOST_APPLIED|APPLIED_AT)$')"
+state_keys="$(grep -o '^[A-Z_]*=' "$STATE/last-apply.env" | tr -d '=' | grep -vE '^(PROFILE|RESULT|VERIFIED|BOOST_APPLIED|GPU_POWER_APPLIED|GPU_CLOCK_APPLIED|APPLIED_AT)$')"
 assert_eq "$declared_keys_text" "$state_keys" \
     'last-apply.env no longer carries exactly PROFILE_KEYS, in order'
 

@@ -322,6 +322,9 @@ EOF_FAKE
 # nvidia-smi answers --query-gpu and --query-supported-clocks in the real
 # csv,noheader,nounits shape: the requested fields in order, joined by ", ".
 # The defaults are illustrative values from other machines, not the Legion's.
+# A leading -i BUS is accepted and stripped. -pl, -lgc and -rgc print what the driver
+# prints and keep what they set in LEGION_FAKE_NVIDIA_STATE, so power.limit and
+# enforced.power.limit read back a stored -pl unless their own knobs are set.
 cat > "$FAKEBIN/nvidia-smi" <<'EOF_FAKE'
 #!/usr/bin/env bash
 [[ -z "${LEGION_FAKE_NVIDIA_SMI_CALLS:-}" ]] || printf 'nvidia-smi %s\n' "$*" >> "$LEGION_FAKE_NVIDIA_SMI_CALLS"
@@ -331,6 +334,35 @@ if [[ -n "${LEGION_FAKE_NO_NVIDIA:-}" ]]; then
     printf '%s\n' "${LEGION_FAKE_NVIDIA_SMI_ERROR:-$message}"
     exit 9
 fi
+all_args="$*"
+selected=""
+if [[ "${1:-}" == -i ]]; then
+    selected="${2:-}"
+    shift 2 || shift $#
+fi
+primary="${LEGION_FAKE_GPU_BUS_ID:-00000000:01:00.0}"
+state_file="${LEGION_FAKE_NVIDIA_STATE:-}"
+stored_pl="" stored_lgc=""
+if [[ -n "$state_file" && -r "$state_file" ]]; then
+    while IFS='=' read -r key value; do
+        case "$key" in
+            pl) stored_pl="$value" ;;
+            lgc) stored_lgc="$value" ;;
+        esac
+    done < "$state_file"
+fi
+save_state() {
+    [[ -n "$state_file" ]] || return 0
+    {
+        [[ -z "$stored_pl" ]] || printf 'pl=%s\n' "$stored_pl"
+        [[ -z "$stored_lgc" ]] || printf 'lgc=%s\n' "$stored_lgc"
+    } > "$state_file"
+}
+unsupported() {
+    printf '%s is not supported for GPU: %s.\n' "$1" "$primary"
+    printf 'Treating as warning and moving on.\nAll done.\n'
+    exit 0
+}
 query="" supported="" format=""
 for arg in "$@"; do
     case "$arg" in
@@ -340,8 +372,51 @@ for arg in "$@"; do
     esac
 done
 if [[ -z "$query" && -z "$supported" ]]; then
-    printf 'nvidia-smi %s\n' "$*" >> "${LEGION_TEST_LOG:?}"
-    printf 'All done.\n'
+    printf 'nvidia-smi %s\n' "$all_args" >> "${LEGION_TEST_LOG:?}"
+    case "${1:-}" in
+        -pl)
+            want="${2:-}"
+            case "${LEGION_FAKE_GPU_PL_UNSUPPORTED:-}" in
+                1) unsupported 'Changing power management limit' ;;
+                scope)
+                    printf 'Changing power management limit is not supported in current scope for GPU: %s.\n' "$primary"
+                    printf 'Treating as warning and moving on.\nAll done.\n'
+                    exit 0
+                    ;;
+            esac
+            min="${LEGION_FAKE_GPU_MIN_W:-5.00}" max="${LEGION_FAKE_GPU_MAX_W:-175.00}"
+            if ! awk -v w="$want" -v lo="$min" -v hi="$max" 'BEGIN { exit !(w ~ /^[0-9]+(\.[0-9]+)?$/ && w + 0 >= lo + 0 && w + 0 <= hi + 0) }'; then
+                printf 'Provided power limit %.2f W is not a valid power limit which should be between %s W and %s W for GPU %s\n' \
+                    "$want" "$min" "$max" "$primary"
+                printf 'Terminating early due to previous errors.\n'
+                exit 2
+            fi
+            printf 'Power limit for GPU %s was set to %.2f W from %s W.\n' "$primary" "$want" \
+                "${LEGION_FAKE_GPU_REQUESTED_W:-${stored_pl:-175.00}}"
+            printf 'All done.\n'
+            [[ -n "${LEGION_FAKE_GPU_PL_IGNORED:-}" ]] || { stored_pl="$(printf '%.2f' "$want")"; save_state; }
+            ;;
+        -lgc)
+            [[ -z "${LEGION_FAKE_GPU_LGC_UNSUPPORTED:-}" ]] || unsupported 'Setting locked GPU clocks'
+            pair="${2:-}" low="${2%%,*}" high="${2#*,}"
+            if (( low > high || high > ${LEGION_FAKE_GPU_MAX_CLOCK_MHZ:-3090} )); then
+                printf 'Specified clock combination "(gpuClkMin %s, gpuClkMax %s)" is not supported for GPU %s.\n' \
+                    "$low" "$high" "$primary"
+                printf 'Treating as warning and moving on.\nAll done.\n'
+                exit 0
+            fi
+            printf 'GPU clocks set to "(gpuClkMin %s, gpuClkMax %s)" for GPU %s\n' "$low" "$high" "$primary"
+            printf 'All done.\n'
+            stored_lgc="$pair"
+            save_state
+            ;;
+        -rgc)
+            printf 'All done.\n'
+            stored_lgc=""
+            save_state
+            ;;
+        *) printf 'All done.\n' ;;
+    esac
     exit 0
 fi
 [[ "$format" == csv,noheader,nounits ]] || exit 2
@@ -359,8 +434,8 @@ field_value() {
         persistence_mode) printf '%s' "${LEGION_FAKE_GPU_PERSISTENCE:-Disabled}" ;;
         power.management) printf '%s' "${LEGION_FAKE_GPU_POWER_MANAGEMENT:-Supported}" ;;
         power.draw) printf '%s' "${LEGION_FAKE_GPU_W:-140.5}" ;;
-        power.limit) printf '%s' "${LEGION_FAKE_GPU_REQUESTED_W:-175.00}" ;;
-        enforced.power.limit) printf '%s' "${LEGION_FAKE_GPU_LIMIT_W:-175.0}" ;;
+        power.limit) printf '%s' "${LEGION_FAKE_GPU_REQUESTED_W:-${stored_pl:-175.00}}" ;;
+        enforced.power.limit) printf '%s' "${LEGION_FAKE_GPU_LIMIT_W:-${stored_pl:-175.0}}" ;;
         power.default_limit) printf '%s' "${LEGION_FAKE_GPU_DEFAULT_W:-80.00}" ;;
         power.min_limit) printf '%s' "${LEGION_FAKE_GPU_MIN_W:-5.00}" ;;
         power.max_limit) printf '%s' "${LEGION_FAKE_GPU_MAX_W:-175.00}" ;;
@@ -388,8 +463,13 @@ gpu_row() {
     done
     printf '%s\n' "$row"
 }
-[[ -z "${LEGION_FAKE_GPU_SECOND_BUS_ID:-}" ]] || gpu_row "$LEGION_FAKE_GPU_SECOND_BUS_ID" 'NVIDIA Other GPU'
-gpu_row "${LEGION_FAKE_GPU_BUS_ID:-00000000:01:00.0}" "${LEGION_FAKE_GPU_NAME:-NVIDIA GeForce RTX 5080 Laptop GPU}"
+second="${LEGION_FAKE_GPU_SECOND_BUS_ID:-}"
+if [[ -n "$second" && ( -z "$selected" || "$selected" == "$second" ) ]]; then
+    gpu_row "$second" 'NVIDIA Other GPU'
+fi
+if [[ -z "$selected" || "$selected" != "$second" ]]; then
+    gpu_row "$primary" "${LEGION_FAKE_GPU_NAME:-NVIDIA GeForce RTX 5080 Laptop GPU}"
+fi
 EOF_FAKE
 
 cat > "$FAKEBIN/systemctl" <<'EOF_FAKE'
@@ -456,6 +536,8 @@ FAKE_ENV=(
     LEGION_POWERCTL_NVIDIA_SMI_BIN="$FAKEBIN/nvidia-smi"
     LEGION_TEST_LOG="$LOG"
     LEGION_FAKE_RYZENADJ_STATE="$RYZENADJ_STATE"
+    LEGION_FAKE_NVIDIA_STATE="$FAKE_ROOT/nvidia-state"
+    LEGION_FAKE_NVIDIA_SMI_CALLS="$FAKE_ROOT/nvidia-smi.calls"
 )
 
 BENCH_CLI="$FIXTURE_REPO/tools/legion-powerbench"

@@ -1,14 +1,16 @@
 .TH LEGION-POWERCTL 8 "2026-08-07" "legion-powerctl 0.3.0" "System Administration"
 .SH NAME
-legion-powerctl \- configure Ryzen CPU power limits on Lenovo Legion laptops
+legion-powerctl \- configure Ryzen CPU and NVIDIA GPU power limits on Lenovo Legion laptops
 .SH SYNOPSIS
 .B legion-powerctl
 .RI COMMAND " [arguments]"
 .SH DESCRIPTION
 .B legion-powerctl
 validates named profiles, applies RyzenAdj package-power and temperature limits,
-and optionally controls powerprofilesctl, CPUFreq boundaries, boost, and AMD
-P-State EPP. Its systemd service is a one-shot unit that runs once at boot.
+and optionally controls powerprofilesctl, CPUFreq boundaries, boost, AMD
+P-State EPP, and an NVIDIA GPU power limit and graphics clock cap set through
+nvidia-smi within the range the driver reports. Its systemd service is a one-shot
+unit that runs once at boot.
 .SH COMMANDS
 .TP
 .B apply [PROFILE] [--dry-run] [--boot]
@@ -19,9 +21,17 @@ applied instead and the command exits with an error naming the reason.
 .TP
 .B configure PROFILE [OPTIONS]
 Create or update a profile. Options include --stapm, --slow, --fast, --temp,
---power-profile, --min-mhz, --max-mhz, --boost, --epp, --description,
---select, and --apply. With --select and --apply, the boot profile changes only
-after the apply succeeds.
+--power-profile, --min-mhz, --max-mhz, --boost, --epp, --gpu-power-limit,
+--gpu-clock-max, --description, --select, and --apply. With --select and --apply,
+the boot profile changes only after the apply succeeds.
+--gpu-power-limit W sets GPU_POWER_LIMIT in whole watts (1 to 1000) and
+--gpu-clock-max MHz sets GPU_CLOCK_MAX in whole MHz (100 to 10000); an empty
+argument clears the key and leaves the GPU untouched. At apply time each value must
+also lie within the range the NVIDIA driver reports, or it is refused and the apply
+ends partial with exit status 1. A control the driver does not support, or an
+unavailable GPU, is a warning that skips the key. A later profile without a key
+restores only a key this tool set: the power limit goes back to the driver default,
+and nvidia-smi -rgc removes any graphics clock lock.
 .TP
 .B wizard [PROFILE]
 Open an interactive profile editor. powerbench-* scratch names are refused.
@@ -59,6 +69,8 @@ A GPU line (gpu in JSON, null without an NVIDIA display device) reports the NVID
 dGPU read only: its state, power limits and range, and clocks. Status never wakes a
 suspended dGPU: when power/runtime_status says it is asleep it reports it asleep
 from sysfs alone and does not run nvidia-smi.
+A GPU limits set line (gpu_set in JSON) reports the power limit and clock cap this
+tool set, from its record alone.
 .TP
 .B doctor
 Run compatibility and installation checks, including RyzenAdj version,
@@ -66,6 +78,9 @@ Secure Boot/kernel-lockdown state, and conflicting power-management tools.
 Read-only NVIDIA rows follow: the GPU and driver, nvidia-powerd and
 nvidia-persistenced, power limits, clocks, the GPU mode and the Lenovo firmware
 attribute names. They are OK, or WARN when the GPU cannot be read, never FAIL.
+A GPU-limits row then compares the active profile's GPU keys with what the last
+apply set, and fails when a key is outside the driver's range, not applied, or no
+longer reads back.
 Doctor runs nvidia-smi even when the dGPU is suspended, so it may wake it briefly,
 and says so. Nothing is written to the GPU.
 .TP
@@ -86,7 +101,7 @@ force yet are a warning here, because enabling applies them; they are read back 
 .TP
 .B disable
 Disable the boot service. Existing hardware state remains until firmware or a
-reboot changes it.
+reboot changes it; NVIDIA GPU limits stay until the next apply or a reboot.
 .TP
 .B restore-frequency [--boost on|off|unchanged] [--dry-run]
 Restore the hardware-reported CPUFreq minimum and maximum, and update the
@@ -117,8 +132,9 @@ group or others, like every directory above them. As root, powerprofilesctl and 
 PATH either: they come from /usr/local/sbin, /usr/local/bin, /usr/sbin, /usr/bin,
 /sbin or /bin, under the same ownership check. nvidia-smi is never looked up on
 PATH, whoever runs the command: only /usr/bin/nvidia-smi and
-/usr/local/bin/nvidia-smi are used, under the same ownership check, and only with
---query-gpu or --query-supported-clocks.
+/usr/local/bin/nvidia-smi are used, under the same ownership check. Read-only
+commands run it only with --query-gpu or --query-supported-clocks; an apply adds
+only -i, -pl, -lgc and -rgc.
 .SH EXIT STATUS
 0 on success and non-zero on failure. The command never exits 126 or 127 itself: a child that does is reported as 1, because pkexec
 uses those two codes for a dismissed or refused authorization.
@@ -141,6 +157,11 @@ limits read back: VERIFIED=yes, partial, no or unknown.
 What the last root status read back from the SMU for the current apply record.
 An unprivileged status, and so the GUI, reports it only while its PROFILE and
 APPLIED_AT match last-apply.env.
+.TP
+.I /run/legion-powerctl/gpu-limits.env
+The NVIDIA GPU power limit and clock cap this tool set, the bus ID and the power
+limit read before the first set. A later profile without a key restores only what
+is recorded here. Volatile, like the driver state it describes.
 .TP
 .I /run/legion-powerctl/smu-written
 The boot ID of a boot in which an apply or repair started to write SMU limits.
@@ -179,7 +200,8 @@ is a separate unprivileged binary. Its subcommands are doctor, sample, run,
 report and version. It changes limits only by running legion-powerctl through
 sudo: during a run, configure --apply on a powerbench-* scratch profile; then,
 on exit, apply of the profile that was running and delete of the scratch
-profile. It never writes GPU state.
+profile. It never writes GPU state itself, and its scratch profiles never change
+or restore the GPU limits of the running profile.
 .B legion-powerbench help
 lists the options, and docs/TUNING.md is the protocol.
 .SH NOTES
@@ -199,6 +221,10 @@ its information or power-metric table is unavailable.
 Profile validation prevents malformed input but does not establish that a
 specific wattage or temperature is appropriate for every CPU or laptop.
 Monitor temperatures and test workloads incrementally.
+NVIDIA GPU limits go only through the driver's own interface and within the range
+it reports: no overclock, no voltage or clock offsets, no memory clocks, no
+persistence-mode change, and no write to the Lenovo cTGP or PPAB firmware
+attributes. A low clock cap in discrete-GPU mode slows the whole desktop.
 .SH SEE ALSO
 .BR systemctl (1),
 .BR powerprofilesctl (1),
