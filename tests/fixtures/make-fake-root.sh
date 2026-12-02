@@ -40,7 +40,7 @@ FAKE_EXTRA_POLICIES="${LEGION_FAKE_EXTRA_POLICIES:-0}"
 FAKE_BOOST_SHAPE="${LEGION_FAKE_BOOST_SHAPE:-amd-pstate-611}"
 
 mkdir -p "$PROFILES" "$STATE" "$SYSFS/cpufreq/policy0" "$DMI" "$EFIVARS" "$MODULES" \
-    "$FAKEBIN" "$DEV" "$HWMON/hwmon0" "$HWMON/hwmon1" "$POWER_SUPPLY/BAT0"
+    "$FAKEBIN" "$DEV" "$HWMON/hwmon0" "$HWMON/hwmon1" "$POWER_SUPPLY/BAT0" "$POWER_SUPPLY/ADP0"
 : > "$LOG"
 
 cp "$FIXTURE_REPO/profiles/balanced-plus.conf" "$PROFILES/balanced-plus.conf"
@@ -269,6 +269,9 @@ printf '%s\n' "${LEGION_FAKE_FAN_RPM:-3000}" > "$HWMON/hwmon1/fan1_input"
 
 printf 'Battery\n' > "$POWER_SUPPLY/BAT0/type"
 printf '%s\n' "${LEGION_FAKE_BATTERY_UW:-0}" > "$POWER_SUPPLY/BAT0/power_now"
+# The mains adapter the CLI reads to pick AC_PROFILE or BATTERY_PROFILE; online 1 is AC.
+printf 'Mains\n' > "$POWER_SUPPLY/ADP0/type"
+printf '%s\n' "${LEGION_FAKE_AC_ONLINE:-1}" > "$POWER_SUPPLY/ADP0/online"
 
 # turbostat is invoked as `sudo -n turbostat ... -- sleep N`, so the fixture needs a
 # sudo that runs the rest of the line rather than a real privilege escalation.
@@ -552,6 +555,7 @@ FAKE_ENV=(
     LEGION_POWERCTL_PCI_ROOT="$PCI_DEVICES"
     LEGION_POWERCTL_DRM_ROOT="$DRM"
     LEGION_POWERCTL_FIRMWARE_ATTRS_ROOT="$FW_ATTRS"
+    LEGION_POWERCTL_POWER_SUPPLY_ROOT="$POWER_SUPPLY"
     LEGION_POWERCTL_BOOT_ID_PATH="$FAKE_ROOT/boot_id"
     LEGION_POWERCTL_RYZENADJ_BIN="$FAKEBIN/ryzenadj"
     LEGION_POWERCTL_POWERPROFILESCTL_BIN="$FAKEBIN/powerprofilesctl"

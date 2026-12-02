@@ -252,6 +252,58 @@ class RaisingDeltasTest(unittest.TestCase):
         self.assertEqual(runstate.raising_deltas(runstate.RunState(), profile), [])
 
 
+def status_with_boot(boot, active="balanced-plus"):
+    document = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    document["active_profile"] = active
+    document["boot"] = boot
+    return model.parse_status(json.dumps(document))
+
+
+def boot_doc(ac=None, battery=None, source="ac", profile="quiet"):
+    return {"power_source": source, "ac_profile": ac, "battery_profile": battery, "profile": profile}
+
+
+class PowerSourceBootCellTest(unittest.TestCase):
+    def test_power_source_neither_key_keeps_the_at_boot_cell(self):
+        cell = runstate.boot_cell(status_with_boot(boot_doc(profile="balanced-plus")), "balanced-plus")
+        self.assertEqual(cell, runstate.BootCell("AT BOOT", "balanced-plus", "", "(same)"))
+        cell = runstate.boot_cell(status_with_boot(boot_doc(profile="balanced-plus")), "quiet")
+        self.assertEqual(cell.same, "")
+        cell = runstate.boot_cell(status_with_boot(None, active=""), "")
+        self.assertEqual(cell, runstate.BootCell("AT BOOT", "-", "", ""))
+
+    def test_power_source_a_key_splits_the_cell_and_names_the_source(self):
+        status = status_with_boot(boot_doc(ac="quiet", battery="balanced-plus"))
+        cell = runstate.boot_cell(status, "quiet")
+        self.assertEqual(cell.caption, "ON AC / ON BATTERY")
+        self.assertEqual(cell.text, "quiet / balanced-plus")
+        self.assertEqual(cell.spoken, "On AC: quiet. On battery: balanced-plus. Now on AC power.")
+        self.assertEqual(cell.same, "(same)")
+
+        status = status_with_boot(boot_doc(battery="quiet", source="battery"))
+        cell = runstate.boot_cell(status, "balanced-plus")
+        self.assertEqual(
+            cell.text, "balanced-plus / quiet", "the unset side must show the active profile"
+        )
+        self.assertEqual(cell.spoken, "On AC: balanced-plus. On battery: quiet. Now on battery.")
+        self.assertEqual(cell.same, "", "the running profile is not the one the source picks")
+
+    def test_power_source_unknown_says_nothing_about_the_source(self):
+        cell = runstate.boot_cell(status_with_boot(boot_doc(ac="quiet", source="unknown")), "")
+        self.assertEqual(cell.spoken, "On AC: quiet. On battery: balanced-plus.")
+        self.assertEqual(cell.same, "")
+
+    def test_power_source_junk_values_count_as_unset(self):
+        for junk in (5, True, "", "../etc", "a b", ["quiet"], {"name": "quiet"}):
+            with self.subTest(junk=junk):
+                status = status_with_boot(boot_doc(ac=junk, battery=junk, profile=junk))
+                self.assertEqual(runstate.boot_cell(status, "balanced-plus").caption, "AT BOOT")
+        status = status_with_boot(boot_doc(ac="quiet", source=["ac"], profile=7))
+        cell = runstate.boot_cell(status, "quiet")
+        self.assertEqual(cell.spoken, "On AC: quiet. On battery: balanced-plus.")
+        self.assertEqual(cell.same, "", "a profile that is not a name matched the running one")
+
+
 class ServiceBadgeTest(unittest.TestCase):
     def test_enabled_active_is_ok(self):
         self.assertEqual(

@@ -69,7 +69,12 @@ instead. The figures are painted (`strip_widgets.Readout`) on a `QLabel` that ke
 summary - `45/50/60 W, 78 C cap` - as its text and its accessible name, so a screen reader
 hears the limits in the same words as on the profile row and the tree gains no node for the
 captions. `AT BOOT` stays a plain name on purpose: the boot profile is a pointer, and its
-limits are one glance away on its row. As the window narrows, the readout first closes the
+limits are one glance away on its row. When `config.conf` names `AC_PROFILE` or
+`BATTERY_PROFILE`, the cell's caption reads `ON AC / ON BATTERY` and its name the two
+profiles, `quiet / balanced-plus`, with `ACTIVE_PROFILE` on a side whose key is unset; its
+accessible name says both and which source the machine is on now, and `(same)` compares the
+running profile with the one that source picks. The GUI learns all of it from the `boot`
+object of `status --json` and never reads the power supply itself. As the window narrows, the readout first closes the
 gaps between its figures and the `AT BOOT` cell gives up its spare width; when the two cells
 and the actions still do not fit side by side, the boot switch and the checks badge move to a
 row of their own under them. Only after that, at the narrowest sizes, does a long running

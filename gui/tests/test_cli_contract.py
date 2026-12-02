@@ -331,6 +331,22 @@ class CliContractTest(unittest.TestCase):
         self.assertEqual(assigned | set(recorded.group(1).split()), set(runstate.LIVE_STATES))
         self.assertLessEqual(set(recorded.group(1).split()), assigned)
 
+    def test_power_source_boot_object_reports_the_ac_profile(self):
+        config = Path(self.env["LEGION_POWERCTL_CONFIG_FILE"])
+        config.write_text("ACTIVE_PROFILE=balanced-plus\nAC_PROFILE=quiet\n")
+        proc = self.run_cli("status", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        real = json.loads(proc.stdout)
+        self.assertEqual(real["schema_version"], 1)
+        self.assertEqual(real["boot"]["ac_profile"], "quiet")
+        self.assertEqual(real["boot"]["power_source"], "ac")
+        self.assertEqual(real["boot"]["profile"], "quiet")
+        self.assertIsNone(real["boot"]["battery_profile"])
+        status = model.parse_status(proc.stdout)
+        cell = runstate.boot_cell(status, "quiet")
+        self.assertEqual((cell.caption, cell.text, cell.same),
+                         ("ON AC / ON BATTERY", "quiet / balanced-plus", "(same)"))
+
     def test_the_gpu_object_has_the_documented_keys_in_order(self):
         proc = self.run_cli("status", "--json")
         self.assertEqual(proc.returncode, 0, proc.stderr)

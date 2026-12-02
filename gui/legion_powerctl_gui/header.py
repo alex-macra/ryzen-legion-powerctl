@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import a11y, checks_view, model, runstate, styles, theme
+from . import a11y, checks_view, model, runstate, strip_widgets, styles, theme
 from .strip_widgets import DOT, DOT_GAP, Badge, BadgeHeight, ElidedLabel, Readout, Switch, dot_icon
 
 BOOT_CELL_WIDTH = 176
@@ -152,9 +152,8 @@ class MachineHeader(QFrame):
         self.envelope_label.set_state(state, severity)
         self.running_label.setAccessibleName(state.announcement(mark))
 
-        self.boot_label.setText(status.active_profile or "-")
-        same = bool(status.active_profile) and status.active_profile == state.profile
-        self.same_label.setText("(same)" if same else "")
+        cell = runstate.boot_cell(status, state.profile)
+        strip_widgets.show_boot_cell(self.boot_caption, self.boot_label, self.same_label, cell)
 
         badge, service_severity = runstate.service_badge(status.service_enabled, status.service_active)
         enabled = status.service_enabled == "enabled"

@@ -77,6 +77,7 @@ class Status:
     last_apply: dict | None
     profiles: list[Profile] = field(default_factory=list)
     live_limits: dict | None = None
+    boot: dict | None = None
 
 
 @dataclass
@@ -157,6 +158,7 @@ def parse_status(payload: str) -> Status:
         last_apply=data.get("last_apply") if isinstance(data.get("last_apply"), dict) else None,
         profiles=profiles,
         live_limits=data.get("live_limits") if isinstance(data.get("live_limits"), dict) else None,
+        boot=data.get("boot") if isinstance(data.get("boot"), dict) else None,
     )
 
 

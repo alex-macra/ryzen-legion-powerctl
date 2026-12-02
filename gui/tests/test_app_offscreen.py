@@ -200,6 +200,7 @@ class MainWindowTest(OffscreenGuiTest):
         self.assertEqual(self.sidebar.list.count(), 4)
         self.assertIn("balanced-plus", self.header.running_label.text())
         self.assertIn("balanced-plus", self.header.boot_label.text())
+        self.assertEqual(self.header.boot_caption.text(), "AT BOOT")
         self.assertEqual(self.editor.profile_title.text(), "balanced-plus")
         self.assertEqual(self.editor.stapm_spin.value(), 70)
         self.assertEqual(self.editor.slow_spin.value(), 75)
@@ -3477,6 +3478,45 @@ class NothingAppliedVariantTest(VariantFixtureTest):
             header.boot_label.parentWidget().width(), BOOT_CELL_WIDTH,
             "the actions wrapped while the boot cell still had width to give",
         )
+
+
+class PowerSourceBootVariantTest(VariantFixtureTest):
+    def mutate(self, document):
+        document["last_apply"]["profile"] = "quiet"
+        document["boot"] = {
+            "power_source": "ac", "ac_profile": "quiet", "battery_profile": "balanced-plus",
+            "profile": "quiet",
+        }
+
+    def test_power_source_the_boot_cell_splits_by_source_with_nothing_cut(self):
+        self.reopen_at_the_desktop_size()
+        self.window.resize(960, 620)
+        self.window.show()
+        self.settle(5)
+        header = self.window.header
+        self.assertEqual(header.boot_caption.text(), "ON AC / ON BATTERY")
+        self.assertEqual(header.boot_label.text(), "quiet / balanced-plus")
+        self.assertEqual(header.same_label.text(), "(same)")
+        self.assertEqual(
+            self.accessible_name(header.boot_label),
+            "On AC: quiet. On battery: balanced-plus. Now on AC power.",
+        )
+        self.assert_nothing_in_the_strip_is_cut()
+        self.assertGreaterEqual(header.boot_caption.width(), header.boot_caption.sizeHint().width())
+
+    def test_power_source_the_default_fixture_still_reads_at_boot(self):
+        import dataclasses
+
+        header = self.window.header
+        status = self.window.status
+        header.show_status(dataclasses.replace(status, boot=None))
+        self.app.processEvents()
+        self.assertEqual(header.boot_caption.text(), "AT BOOT")
+        self.assertEqual(header.boot_label.text(), "balanced-plus")
+        self.assertEqual(self.accessible_name(header.boot_label), "balanced-plus")
+        header.show_status(status)
+        self.app.processEvents()
+        self.assertEqual(header.boot_caption.text(), "ON AC / ON BATTERY")
 
 
 class LongBootNameVariantTest(VariantFixtureTest):

@@ -38,6 +38,7 @@ readonly MODULES_ROOT="${LEGION_POWERCTL_MODULES_ROOT:-/sys/module}"
 readonly PCI_ROOT="${LEGION_POWERCTL_PCI_ROOT:-/sys/bus/pci/devices}"
 readonly DRM_ROOT="${LEGION_POWERCTL_DRM_ROOT:-/sys/class/drm}"
 readonly FIRMWARE_ATTRS_ROOT="${LEGION_POWERCTL_FIRMWARE_ATTRS_ROOT:-/sys/class/firmware-attributes}"
+readonly POWER_SUPPLY_ROOT="${LEGION_POWERCTL_POWER_SUPPLY_ROOT:-/sys/class/power_supply}"
 readonly MODULES_LOAD_CONF="${LEGION_POWERCTL_MODULES_LOAD_CONF:-/etc/modules-load.d/legion-powerctl.conf}"
 readonly SMU_BLACKLIST_FILE="${LEGION_POWERCTL_SMU_BLACKLIST_FILE:-/etc/modprobe.d/legion-powerctl-no-ryzen-smu.conf}"
 readonly GUI_LAUNCHER="${LEGION_POWERCTL_GUI_LAUNCHER:-/usr/bin/legion-powerctl-gui}"
@@ -443,15 +444,23 @@ ensure_config_dirs() {
 ACTIVE_PROFILE="balanced"
 CONFIG_NAMES_PROFILE=0
 REAPPLY_ON=""
+AC_PROFILE=""
+BATTERY_PROFILE=""
+BOOT_SOURCE=unknown
+BOOT_KEY=ACTIVE_PROFILE
+BOOT_PROFILE=""
 RYZENADJ_DRIFT=""
 load_global_config() {
     ACTIVE_PROFILE="balanced"
     CONFIG_NAMES_PROFILE=0
     REAPPLY_ON=""
+    AC_PROFILE=""
+    BATTERY_PROFILE=""
     refuse_unsafe_file "$CONFIG_FILE"
     [[ -r "$CONFIG_FILE" ]] || return 0
 
     local raw line key value lineno=0 seen_line=0 reapply_line=0
+    local -A source_line=()
     while IFS= read -r raw || [[ -n "$raw" ]]; do
         ((lineno += 1))
         line="$(trim "$raw")"
@@ -472,11 +481,90 @@ load_global_config() {
                 REAPPLY_ON="$(reapply_list "$value")" || \
                     die "$CONFIG_FILE:$lineno: REAPPLY_ON must be resume, ac, resume,ac or none (got '$value')"
                 ;;
+            AC_PROFILE|BATTERY_PROFILE)
+                [[ -z "${source_line[$key]:-}" ]] || \
+                    die "$CONFIG_FILE:$lineno: duplicate key '$key' (first set on line ${source_line[$key]})"
+                source_line[$key]="$lineno"
+                printf -v "$key" '%s' "$value"
+                ;;
             *) die "$CONFIG_FILE:$lineno: unknown key '$key'" ;;
         esac
     done < "$CONFIG_FILE"
 
     valid_profile_name "$ACTIVE_PROFILE" || die "$CONFIG_FILE: invalid ACTIVE_PROFILE '$ACTIVE_PROFILE'"
+    for key in AC_PROFILE BATTERY_PROFILE; do
+        [[ -z "${!key}" ]] || valid_profile_name "${!key}" || die "$CONFIG_FILE: invalid $key '${!key}'"
+    done
+}
+
+# Prints ac, battery or unknown, the way systemd's on_ac_power() decides: only a Mains
+# supply that is not a device's own counts, any of them online means AC, and at least one
+# that reads 0 with none online means battery. Builtins only, and it never fails.
+power_source() {
+    local LC_ALL=C supply type scope online battery=0
+    for supply in "$POWER_SUPPLY_ROOT"/*; do
+        nv_read_file type "$supply/type"
+        [[ "$type" == Mains ]] || continue
+        nv_read_file scope "$supply/scope"
+        [[ "$scope" != Device ]] || continue
+        nv_read_file online "$supply/online"
+        case "$online" in
+            1) printf 'ac'; return 0 ;;
+            0) battery=1 ;;
+        esac
+    done
+    if (( battery == 1 )); then printf 'battery'; else printf 'unknown'; fi
+}
+
+# The profile the power source picks, after load_global_config: BOOT_SOURCE is ac, battery
+# or unknown, BOOT_KEY the config key that named BOOT_PROFILE. The profile file is not read.
+resolve_boot_profile() {
+    BOOT_SOURCE="$(power_source)"
+    BOOT_KEY=ACTIVE_PROFILE BOOT_PROFILE="$ACTIVE_PROFILE"
+    if [[ "$BOOT_SOURCE" == ac && -n "$AC_PROFILE" ]]; then
+        BOOT_KEY=AC_PROFILE BOOT_PROFILE="$AC_PROFILE"
+    elif [[ "$BOOT_SOURCE" == battery && -n "$BATTERY_PROFILE" ]]; then
+        BOOT_KEY=BATTERY_PROFILE BOOT_PROFILE="$BATTERY_PROFILE"
+    fi
+}
+
+# Prints why NAME cannot boot and succeeds, or fails when it can.
+boot_profile_problem() {
+    local name="$1" path
+    if [[ "$name" == powerbench-* ]]; then
+        printf 'is a legion-powerbench scratch profile'
+        return 0
+    fi
+    path="$(profile_path "$name")"
+    if [[ ! -e "$path" && ! -L "$path" ]]; then
+        printf 'does not exist'
+    elif ! (load_profile "$name" && validate_profile "$name") >/dev/null 2>&1; then
+        printf 'is invalid'
+    else
+        return 1
+    fi
+}
+
+# The profile a boot applies now: the one the power source picks when it can boot,
+# ACTIVE_PROFILE otherwise. Doctor and the enable read-back judge the limits against it.
+boot_target_profile() {
+    if [[ "$BOOT_KEY" != ACTIVE_PROFILE ]] && ! boot_profile_problem "$BOOT_PROFILE" >/dev/null; then
+        printf '%s' "$BOOT_PROFILE"
+    else
+        printf '%s' "$ACTIVE_PROFILE"
+    fi
+}
+
+power_source_text() {
+    case "$1" in
+        ac) printf 'AC power' ;;
+        battery) printf 'battery' ;;
+        *) printf 'unknown' ;;
+    esac
+}
+
+power_source_label() {
+    if [[ "$1" == ac ]]; then printf 'AC'; else power_source_text "$1"; fi
 }
 
 # Prints LIST in its stored form: the named events in REAPPLY_EVENTS order, joined by
@@ -522,18 +610,22 @@ reapply_json() {
     printf ']'
 }
 
-# The value of the first REAPPLY_ON line, read line by line rather than through
+# The value of the first KEY line, read line by line rather than through
 # load_global_config so a broken file can still be repaired. Fails when there is none.
-config_reapply_value() {
-    local raw line
+config_first_value() {
+    local key="$1" raw line
     regular_file "$CONFIG_FILE" && [[ -r "$CONFIG_FILE" ]] || return 1
     while IFS= read -r raw || [[ -n "$raw" ]]; do
         line="$(trim "$raw")"
-        [[ "$line" == *=* && "$(trim "${line%%=*}")" == REAPPLY_ON ]] || continue
+        [[ "$line" == *=* && "$(trim "${line%%=*}")" == "$key" ]] || continue
         printf '%s' "$(trim "${line#*=}")"
         return 0
     done < "$CONFIG_FILE"
     return 1
+}
+
+config_reapply_value() {
+    config_first_value REAPPLY_ON
 }
 
 set_profile_defaults() {
@@ -701,16 +793,37 @@ atomic_write() {
     TMP_WRITE=""
 }
 
+# Writes ACTIVE_PROFILE=NAME and keeps AC_PROFILE, BATTERY_PROFILE and REAPPLY_ON, in that
+# order, except the KEYs named after NAME, which are cleared. A file that does not parse is
+# still rewritten, so select stays the repair path, keeping each optional key whose own
+# first line is valid. AC_PROFILE and BATTERY_PROFILE are left set to what was kept.
 write_global_config() {
-    local name="$1" old reapply="" content
+    local name="$1" old reapply="" content error="" key value
+    shift
     ensure_config_dirs
     valid_profile_name "$name" || die "Invalid profile name '$name'."
+    if regular_file "$CONFIG_FILE" && ! error="$( (load_global_config) 2>&1 >/dev/null )"; then
+        error="${error#"${C_RED}ERROR:${C_RESET} "}"
+        error="${error%%$'\n'*}"
+    else
+        error=""
+    fi
     if old="$(config_reapply_value)" && ! reapply="$(reapply_list "$old")"; then
         reapply=""
         warn "Dropped the invalid REAPPLY_ON value '$old' from $CONFIG_FILE; reapply after firmware events is off."
     fi
     content="$(printf '# Active profile selected by legion-powerctl\nACTIVE_PROFILE=%s\n' "$name")"$'\n'
+    for key in AC_PROFILE BATTERY_PROFILE; do
+        value=""
+        if ! in_list "$key" "$@" && value="$(config_first_value "$key")" && ! valid_profile_name "$value"; then
+            value=""
+        fi
+        printf -v "$key" '%s' "$value"
+        [[ -z "$value" ]] || content+="$key=$value"$'\n'
+    done
     [[ -z "$reapply" ]] || content+="REAPPLY_ON=$reapply"$'\n'
+    [[ -z "$error" ]] || \
+        warn "$CONFIG_FILE could not be read, so only ACTIVE_PROFILE and the valid optional keys were kept: $error"
     atomic_write 0644 "$CONFIG_FILE" "$content" || die "Could not write $CONFIG_FILE."
 }
 
@@ -731,6 +844,19 @@ write_reapply_config() {
         done < "$CONFIG_FILE"
     fi
     [[ -z "$list" ]] || content+="REAPPLY_ON=$list"$'\n'
+    atomic_write 0644 "$CONFIG_FILE" "$content" || die "Could not write $CONFIG_FILE."
+}
+
+# Removes the lines that set KEY..., keeping every other line as it was, so a config.conf
+# that sets no ACTIVE_PROFILE does not gain one.
+clear_config_keys() {
+    local raw line content=""
+    refuse_unsafe_file "$CONFIG_FILE"
+    while IFS= read -r raw || [[ -n "$raw" ]]; do
+        line="$(trim "$raw")"
+        [[ "$line" == *=* ]] && in_list "$(trim "${line%%=*}")" "$@" && continue
+        content+="$raw"$'\n'
+    done < "$CONFIG_FILE"
     atomic_write 0644 "$CONFIG_FILE" "$content" || die "Could not write $CONFIG_FILE."
 }
 
@@ -1382,9 +1508,20 @@ cmd_apply() {
         APPLY_TRIGGER=boot
     fi
 
-    local fallback_reason=""
+    local fallback_reason="" source_problem=""
     if [[ -z "$profile" ]]; then
         load_global_config
+        resolve_boot_profile
+        if [[ "$BOOT_KEY" != ACTIVE_PROFILE ]] && ! source_problem="$(boot_profile_problem "$BOOT_PROFILE")"; then
+            profile="$BOOT_PROFILE"
+            if [[ "$BOOT_SOURCE" == ac ]]; then
+                info "On AC power: applying AC_PROFILE '$profile'."
+            else
+                info "On battery: applying BATTERY_PROFILE '$profile'."
+            fi
+        fi
+    fi
+    if [[ -z "$profile" ]]; then
         profile="$ACTIVE_PROFILE"
         if [[ -e "$CONFIG_FILE" && "$CONFIG_NAMES_PROFILE" == 0 ]]; then
             fallback_reason="$CONFIG_FILE sets no ACTIVE_PROFILE"
@@ -1394,6 +1531,7 @@ cmd_apply() {
             warn "$fallback_reason, which cannot boot; applying 'balanced' so the limits are still held."
             profile=balanced
         fi
+        announce_boot_source "$profile" "$source_problem"
     fi
 
     [[ "$profile" != powerbench-* || "${APPLY_SCRATCH_OK:-0}" == 1 ]] || \
@@ -1401,8 +1539,26 @@ cmd_apply() {
     load_profile "$profile"
     validate_profile "$profile"
     apply_loaded_profile "$profile" "$dry_run" "$boot"
+    [[ -z "$source_problem" ]] || \
+        die "$BOOT_KEY '$BOOT_PROFILE' in $CONFIG_FILE $source_problem, so '$profile' was applied as a fallback. Fix or remove it with 'sudoedit $CONFIG_FILE'."
     [[ -z "$fallback_reason" ]] || \
         die "$fallback_reason, so 'balanced' was applied as a fallback. Choose the boot profile with 'sudo legion-powerctl select PROFILE'."
+}
+
+# Says which profile an apply without a PROFILE took and why, only when config.conf names
+# AC_PROFILE or BATTERY_PROFILE. PROFILE is what ACTIVE_PROFILE resolved to.
+announce_boot_source() {
+    local profile="$1" problem="$2" where key
+    [[ -n "$AC_PROFILE$BATTERY_PROFILE" ]] || return 0
+    if [[ -n "$problem" ]]; then
+        warn "$BOOT_KEY '$BOOT_PROFILE' $problem; applying ACTIVE_PROFILE '$profile' instead."
+    elif [[ "$BOOT_SOURCE" == unknown ]]; then
+        warn "Could not tell AC from battery under $POWER_SUPPLY_ROOT; applying ACTIVE_PROFILE '$profile'."
+    else
+        where="On AC power" key=AC_PROFILE
+        [[ "$BOOT_SOURCE" == ac ]] || where="On battery" key=BATTERY_PROFILE
+        info "$where: no $key set, applying ACTIVE_PROFILE '$profile'."
+    fi
 }
 
 # An event reapplies only what the owner opted into, and only while the boot service is
@@ -1653,7 +1809,10 @@ cmd_configure() {
     (( apply_now == 0 && select_profile == 0 )) || acquire_mutation_lock
     write_profile "$name"
     (( apply_now == 0 )) || APPLY_SCRATCH_OK=1 cmd_apply "$name"
-    (( select_profile == 0 )) || commit_boot_profile "$name" "Selected '$name' as the active boot profile."
+    if (( select_profile == 1 )); then
+        commit_boot_profile "$name" "Selected '$name' as the active boot profile."
+        boot_source_notes
+    fi
 }
 
 prompt_value() {
@@ -1762,15 +1921,24 @@ cmd_select() {
     validate_profile "$name"
     (( apply_now == 0 )) || cmd_apply "$name"
     commit_boot_profile "$name" "Selected '$name' as the active boot profile."
+    boot_source_notes
 }
 
+# commit_boot_profile NAME MESSAGE [KEY...]: KEYs are config keys write_global_config clears.
 commit_boot_profile() {
     local name="$1" message="$2"
+    shift 2
     refuse_scratch_boot_profile "$name"
     acquire_mutation_lock
     require_profile_still_exists "$name"
-    write_global_config "$name"
+    write_global_config "$name" "$@"
     success "$message"
+}
+
+# After a select, the per-source keys config.conf still applies instead of ACTIVE_PROFILE.
+boot_source_notes() {
+    [[ -z "$AC_PROFILE" ]] || info "AC_PROFILE '$AC_PROFILE' still applies on AC power."
+    [[ -z "$BATTERY_PROFILE" ]] || info "BATTERY_PROFILE '$BATTERY_PROFILE' still applies on battery."
 }
 
 require_profile_still_exists() {
@@ -1826,6 +1994,10 @@ cmd_delete() {
     acquire_mutation_lock
     [[ -e "$path" || -L "$path" ]] || die "Profile '$name' does not exist."
     load_global_config
+    local key boot_now="$ACTIVE_PROFILE"
+    local -a cleared=()
+    [[ "$name" != "$AC_PROFILE" ]] || cleared+=(AC_PROFILE)
+    [[ "$name" != "$BATTERY_PROFILE" ]] || cleared+=(BATTERY_PROFILE)
     if [[ "$name" == "$ACTIVE_PROFILE" ]]; then
         (( force == 1 )) || die "'$name' is the active boot profile. Select another profile first or use --force."
         [[ "$name" != balanced ]] || \
@@ -1833,8 +2005,25 @@ cmd_delete() {
         if ! (load_profile balanced && validate_profile balanced) >/dev/null 2>&1; then
             die "'$name' is the active boot profile and 'balanced' is missing or invalid, so boot would have nothing to apply. Select another profile first."
         fi
-        commit_boot_profile balanced "'$name' was the boot profile; boot now uses 'balanced'."
+        boot_now=balanced
     fi
+    for key in "${cleared[@]}"; do
+        (( force == 1 )) || die "'$name' is the $key in $CONFIG_FILE. Remove it there first or use --force."
+    done
+    if [[ "$name" == "$ACTIVE_PROFILE" ]]; then
+        commit_boot_profile balanced "'$name' was the boot profile; boot now uses 'balanced'." "${cleared[@]}"
+    elif (( ${#cleared[@]} > 0 && CONFIG_NAMES_PROFILE == 1 )); then
+        write_global_config "$ACTIVE_PROFILE" "${cleared[@]}"
+    elif (( ${#cleared[@]} > 0 )); then
+        clear_config_keys "${cleared[@]}"
+    fi
+    for key in "${cleared[@]}"; do
+        if [[ "$key" == AC_PROFILE ]]; then
+            info "'$name' was the AC_PROFILE; on AC power, boot now uses ACTIVE_PROFILE '$boot_now'."
+        else
+            info "'$name' was the BATTERY_PROFILE; on battery, boot now uses ACTIVE_PROFILE '$boot_now'."
+        fi
+    done
     rm -f "$path"
     success "Deleted profile '$name'."
 }
@@ -2584,6 +2773,7 @@ collect_status() {
     STATUS_SERVICE_ENABLED=""
     STATUS_SERVICE_ACTIVE=""
     load_global_config
+    resolve_boot_profile
 
     if [[ -n "$STATUS_PPCTL" && -x "$STATUS_PPCTL" ]]; then
         STATUS_POWER_PROFILE="$("$STATUS_PPCTL" get 2>/dev/null || true)"
@@ -2811,6 +3001,9 @@ cmd_status_json() {
 
     printf '{"schema_version":1,"version":"%s"' "$VERSION"
     printf ',"active_profile":"%s"' "$(json_escape "$ACTIVE_PROFILE")"
+    printf ',"boot":{"power_source":"%s","ac_profile":%s,"battery_profile":%s,"profile":"%s"}' \
+        "$BOOT_SOURCE" "$(json_string_or_null "$AC_PROFILE")" \
+        "$(json_string_or_null "$BATTERY_PROFILE")" "$(json_escape "$BOOT_PROFILE")"
     printf ',"power_profile":%s' "$(json_string_or_null "$STATUS_POWER_PROFILE")"
     printf ',"cpu_driver":%s' "$(json_string_or_null "$STATUS_CPU_DRIVER")"
     printf ',"cpu_epp":%s' "$(json_string_or_null "$STATUS_CPU_EPP")"
@@ -2877,6 +3070,11 @@ cmd_status() {
     printf '%s\n' "${C_BOLD}legion-powerctl status${C_RESET}"
     printf 'Version:         %s\n' "$VERSION"
     printf 'Active profile:  %s\n' "$ACTIVE_PROFILE"
+    if [[ -n "$AC_PROFILE$BATTERY_PROFILE" ]]; then
+        printf 'On AC:           %s\n' "${AC_PROFILE:-$ACTIVE_PROFILE (ACTIVE_PROFILE)}"
+        printf 'On battery:      %s\n' "${BATTERY_PROFILE:-$ACTIVE_PROFILE (ACTIVE_PROFILE)}"
+        printf 'Power source:    %s\n' "$(power_source_label "$BOOT_SOURCE")"
+    fi
     printf 'Power profile:   %s\n' "${STATUS_POWER_PROFILE:-unavailable}"
     printf 'CPU driver:      %s\n' "${STATUS_CPU_DRIVER:-unavailable}"
     printf 'CPU EPP:         %s\n' "${STATUS_CPU_EPP:-unavailable}"
@@ -3080,28 +3278,30 @@ doctor_gpu_limits_fail() {
     fi
 }
 
-# The active profile's GPU keys against the record and what doctor_gpu_rows already read;
-# it runs no nvidia-smi of its own. The first matching row wins.
+# The GPU keys of PROFILE (the profile boot applies now) against the record and what
+# doctor_gpu_rows already read; it runs no nvidia-smi of its own. The first matching row wins.
 doctor_gpu_limits_row() {
-    local keys smi records record problem missing="" verb=is
+    local profile="${1:-$ACTIVE_PROFILE}" keys smi records record problem missing="" verb=is
+    local who="the active profile"
     local -a out_of_range=() skipped=()
     local -A applied=()
     GPU_LIMITS_WARNINGS=0 GPU_LIMITS_FAILURES=0
-    try_load_profile "$ACTIVE_PROFILE" || return 0
+    [[ "$profile" == "$ACTIVE_PROFILE" ]] || who="the boot profile"
+    try_load_profile "$profile" || return 0
     gpu_record_read || true
 
     if [[ -z "$GPU_POWER_LIMIT$GPU_CLOCK_MAX" ]]; then
         if [[ -z "$GR_POWER$GR_CLOCK" ]]; then
-            doctor_line OK GPU-limits "untouched: the active profile sets no GPU limit"
+            doctor_line OK GPU-limits "untouched: $who sets no GPU limit"
         else
-            doctor_gpu_limits_warn "$(gpu_set_summary) is still set by an earlier apply; applying '$ACTIVE_PROFILE' restores the driver defaults"
+            doctor_gpu_limits_warn "$(gpu_set_summary) is still set by an earlier apply; applying '$profile' restores the driver defaults"
         fi
         return 0
     fi
     keys="$(gpu_set_keys)"
     smi="$(resolve_nvidia_smi)"
     if [[ -z "$smi" || ! -x "$smi" ]]; then
-        doctor_gpu_limits_warn "the active profile sets $keys but no root-owned nvidia-smi was found in /usr/bin or /usr/local/bin; apply skips them"
+        doctor_gpu_limits_warn "$who sets $keys but no root-owned nvidia-smi was found in /usr/bin or /usr/local/bin; apply skips them"
         return 0
     fi
 
@@ -3124,7 +3324,7 @@ doctor_gpu_limits_row() {
             [[ -z "$record" ]] || applied[${record%%=*}]="${record#*=}"
         done <<<"$records"
     fi
-    if [[ "${applied[PROFILE]:-}" == "$ACTIVE_PROFILE" ]]; then
+    if [[ "${applied[PROFILE]:-}" == "$profile" ]]; then
         [[ -z "$GPU_POWER_LIMIT" || "${applied[GPU_POWER_APPLIED]:-}" != unsupported ]] || \
             skipped+=("the driver does not allow changing the power limit on this GPU; GPU_POWER_LIMIT is skipped")
         [[ -z "$GPU_CLOCK_MAX" || "${applied[GPU_CLOCK_APPLIED]:-}" != unsupported ]] || \
@@ -3152,7 +3352,7 @@ doctor_gpu_limits_row() {
         doctor_gpu_limits_fail "$missing $verb not applied"
         return 0
     fi
-    if [[ -n "$GPU_CLOCK_MAX" && "${applied[PROFILE]:-}" == "$ACTIVE_PROFILE" && \
+    if [[ -n "$GPU_CLOCK_MAX" && "${applied[PROFILE]:-}" == "$profile" && \
             "${applied[GPU_CLOCK_APPLIED]:-}" == no ]]; then
         doctor_gpu_limits_fail "nvidia-smi did not confirm the GPU clock cap"
         return 0
@@ -3170,6 +3370,28 @@ doctor_gpu_limits_row() {
         return 0
     fi
     doctor_line OK GPU-limits "in force: $(gpu_set_summary ' accepted by the driver')"
+}
+
+# One FAIL row per AC_PROFILE or BATTERY_PROFILE that cannot boot, on either source, then
+# what boot applies on the source now, unless a FAIL row already says it.
+doctor_power_source_rows() {
+    local key name problem where
+    POWER_SOURCE_FAILURES=0 POWER_SOURCE_WARNINGS=0
+    for key in AC_PROFILE BATTERY_PROFILE; do
+        name="${!key}"
+        [[ -n "$name" ]] || continue
+        problem="$(boot_profile_problem "$name")" || continue
+        where="on AC power"
+        [[ "$key" == AC_PROFILE ]] || where="on battery"
+        doctor_line FAIL Power-source "$key '$name' $problem; $where boot falls back to '$ACTIVE_PROFILE' and the boot unit reports a failure"
+        POWER_SOURCE_FAILURES=$(( POWER_SOURCE_FAILURES + 1 ))
+    done
+    if [[ "$BOOT_SOURCE" == unknown ]]; then
+        doctor_line WARN Power-source "could not tell AC from battery; boot applies '$ACTIVE_PROFILE' (ACTIVE_PROFILE)"
+        POWER_SOURCE_WARNINGS=1
+    elif [[ "$BOOT_KEY" == ACTIVE_PROFILE ]] || ! boot_profile_problem "$BOOT_PROFILE" >/dev/null; then
+        doctor_line OK Power-source "$(power_source_text "$BOOT_SOURCE"); boot applies '$BOOT_PROFILE' ($BOOT_KEY)"
+    fi
 }
 
 # OK, or WARN (and a failed return) when an event REAPPLY_ON names cannot reach the CLI;
@@ -3372,7 +3594,7 @@ cmd_doctor() {
     fi
 
     load_global_config
-    local profile_error="" scratch_pointer=""
+    local profile_error="" scratch_pointer="" falls_back="boot falls back to balanced"
     if [[ "$ACTIVE_PROFILE" == powerbench-* ]]; then
         scratch_pointer="$ACTIVE_PROFILE"
         ACTIVE_PROFILE=balanced
@@ -3383,11 +3605,13 @@ cmd_doctor() {
         doctor_line FAIL Profile "$missing"
         ((failures += 1))
     elif profile_error="$( (load_profile "$ACTIVE_PROFILE" && validate_profile "$ACTIVE_PROFILE") 2>&1 >/dev/null )"; then
+        [[ -z "$AC_PROFILE$BATTERY_PROFILE" ]] || \
+            falls_back="when the power source is unknown or its key is unset or unusable, boot falls back to balanced"
         if [[ -e "$CONFIG_FILE" && "$CONFIG_NAMES_PROFILE" == 0 ]]; then
-            doctor_line WARN Profile "$CONFIG_FILE sets no ACTIVE_PROFILE; boot falls back to balanced and the boot unit reports a failure"
+            doctor_line WARN Profile "$CONFIG_FILE sets no ACTIVE_PROFILE; $falls_back and the boot unit reports a failure"
             ((warnings += 1))
         elif [[ -n "$scratch_pointer" ]]; then
-            doctor_line WARN Profile "$CONFIG_FILE names the scratch profile '$scratch_pointer'; boot falls back to balanced and the boot unit reports a failure"
+            doctor_line WARN Profile "$CONFIG_FILE names the scratch profile '$scratch_pointer'; $falls_back and the boot unit reports a failure"
             ((warnings += 1))
         else
             doctor_line OK Profile "$ACTIVE_PROFILE"
@@ -3397,8 +3621,16 @@ cmd_doctor() {
         doctor_line FAIL Profile "'$ACTIVE_PROFILE' is invalid: ${profile_error:-unreadable profile file}"
         ((failures += 1))
     fi
+    resolve_boot_profile
+    if [[ -n "$AC_PROFILE$BATTERY_PROFILE" ]]; then
+        doctor_power_source_rows
+        failures=$(( failures + POWER_SOURCE_FAILURES ))
+        warnings=$(( warnings + POWER_SOURCE_WARNINGS ))
+    fi
+    local boot_target
+    boot_target="$(boot_target_profile)"
 
-    if [[ -n "$ryzenadj" && -x "$ryzenadj" ]] && try_load_profile "$ACTIVE_PROFILE"; then
+    if [[ -n "$ryzenadj" && -x "$ryzenadj" ]] && try_load_profile "$boot_target"; then
         local drift_detail="" drift_rc=0
         drift_detail="$(verify_ryzenadj_limits "$ryzenadj")" || drift_rc=$?
         case "$drift_rc" in
@@ -3431,7 +3663,7 @@ cmd_doctor() {
 
     doctor_gpu_rows "$systemctl_bin"
     warnings=$(( warnings + GPU_DOCTOR_WARNINGS ))
-    doctor_gpu_limits_row
+    doctor_gpu_limits_row "$boot_target"
     warnings=$(( warnings + GPU_LIMITS_WARNINGS ))
     failures=$(( failures + GPU_LIMITS_FAILURES ))
 
@@ -3485,8 +3717,9 @@ cmd_enable() {
 
     local ryzenadj drift_detail="" drift_rc=5
     load_global_config
+    resolve_boot_profile
     ryzenadj="$(resolve_ryzenadj)"
-    if [[ -n "$ryzenadj" && -x "$ryzenadj" ]] && try_load_profile "$ACTIVE_PROFILE"; then
+    if [[ -n "$ryzenadj" && -x "$ryzenadj" ]] && try_load_profile "$(boot_target_profile)"; then
         drift_rc=0
         drift_detail="$(verify_ryzenadj_limits "$ryzenadj")" || drift_rc=$?
     fi

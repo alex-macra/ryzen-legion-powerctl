@@ -306,6 +306,16 @@ project uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `config.conf` may name `AC_PROFILE=` and `BATTERY_PROFILE=` (hand-edited). The boot
+  apply and the resume and AC reapply read the mains adapter under
+  `/sys/class/power_supply` and apply the profile for the current source, falling back to
+  `ACTIVE_PROFILE` for an unset key or an unknown source (one warning, exit 0); a missing,
+  invalid or scratch source profile applies `ACTIVE_PROFILE` and exits 1 naming the key.
+  `status` gains `On AC`, `On battery` and `Power source` lines and `status --json` a
+  `boot` object after `active_profile` (schema 1, additive); `doctor` gains a
+  `Power-source` row and, like `enable`, reads the limits back against the picked
+  profile; `select` keeps both keys, even over a damaged file, and `delete` guards them.
+  The GUI's boot cell reads `ON AC / ON BATTERY` when either key is set.
 - Opt-in reapply after resume and AC adapter changes:
   `sudo legion-powerctl enable --reapply-on resume,ac` (or `resume`, `ac`, `none`) writes
   `REAPPLY_ON=` to `config.conf`, after the boot service is enabled, active and reads back

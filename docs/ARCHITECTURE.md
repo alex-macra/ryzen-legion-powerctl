@@ -3,7 +3,7 @@
 ## Components
 
 - `/usr/bin/legion-powerctl`: validation, profile management, hardware writes, and diagnostics
-- `/etc/legion-powerctl/config.conf`: selected boot profile
+- `/etc/legion-powerctl/config.conf`: selected boot profile, optional `AC_PROFILE` and `BATTERY_PROFILE` that an apply without a PROFILE picks by the mains adapter under `/sys/class/power_supply`, and `REAPPLY_ON`
 - `/etc/legion-powerctl/profiles.d/*.conf`: user-editable profiles
 - `/usr/lib/systemd/system/legion-powerctl.service`: one-shot boot application
 - `/usr/lib/systemd/system/legion-powerctl-reapply@.service`: one-shot reapply of the boot profile after an event, `apply --event %i`, with the boot unit's hardening; only its `resume` instance is ever enabled, into the four sleep targets
@@ -137,7 +137,8 @@ An owner can opt in to one more apply after each resume and each AC adapter chan
 are installed and inert: systemd starts the `resume` instance of the reapply template after
 a sleep target, udev starts its `ac` instance, and `apply --event` decides at event time,
 applying nothing unless `REAPPLY_ON` names the event and the boot unit is `enabled`. The
-event apply is the boot apply, through the same `ACTIVE_PROFILE` lookup and fallbacks;
+event apply is the boot apply, through the same boot profile lookup (by power source when
+`AC_PROFILE` or `BATTERY_PROFILE` is set) and fallbacks;
 it differs only in its info line, `TRIGGER=` in the record and a 30 s wait for the power
 lock, so a resume and an AC change that arrive together run one after the other. Every
 other command still refuses a held lock at once. There is no daemon, delay, retry or poll.

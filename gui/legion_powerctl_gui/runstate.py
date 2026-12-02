@@ -158,6 +158,36 @@ def service_badge(enabled: str | None, active: str | None) -> tuple[str, str]:
     return (text, "WARN")
 
 
+@dataclass
+class BootCell:
+    caption: str
+    text: str
+    spoken: str
+    same: str
+
+
+SOURCE_SPOKEN = {"ac": " Now on AC power.", "battery": " Now on battery."}
+
+
+def _boot_name(value: object) -> str:
+    return value if isinstance(value, str) and model.valid_profile_name(value) else ""
+
+
+def boot_cell(status: model.Status, running_profile: str) -> BootCell:
+    active = status.active_profile
+    boot = status.boot or {}
+    on_ac, on_battery = _boot_name(boot.get("ac_profile")), _boot_name(boot.get("battery_profile"))
+    if not on_ac and not on_battery:
+        same = "(same)" if active and active == running_profile else ""
+        return BootCell("AT BOOT", active or "-", "", same)
+    on_ac, on_battery = on_ac or active or "-", on_battery or active or "-"
+    spoken = f"On AC: {on_ac}. On battery: {on_battery}."
+    spoken += SOURCE_SPOKEN.get(str(boot.get("power_source")), "")
+    profile = _boot_name(boot.get("profile"))
+    same = "(same)" if profile and profile == running_profile else ""
+    return BootCell("ON AC / ON BATTERY", f"{on_ac} / {on_battery}", spoken, same)
+
+
 ENABLE_APPLIED = "is enabled and the active profile was applied."
 ENABLE_REPORTED = "is enabled and reported success; "
 

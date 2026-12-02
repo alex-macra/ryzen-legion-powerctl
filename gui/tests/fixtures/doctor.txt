@@ -12,6 +12,7 @@ OK    Boost-control            /sys/devices/system/cpu/cpufreq/boost (value 0, d
 OK    powerprofilesctl         /usr/bin/powerprofilesctl
 OK    GUI                      /usr/bin/legion-powerctl-gui (PySide6 and polkit policy present)
 OK    Profile                  balanced-plus
+OK    Power-source             AC power; boot applies 'balanced-plus' (AC_PROFILE)
 OK    Limits                   in force: 70/75/85 W, 72 C
 OK    GPU                      NVIDIA GeForce RTX 5080 Laptop GPU at 0000:01:00.0, driver 580.95.05
 OK    GPU-services             nvidia-powerd inactive (enabled), nvidia-persistenced inactive (enabled), persistence mode disabled

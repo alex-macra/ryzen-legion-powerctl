@@ -107,6 +107,16 @@ class ParseStatusTest(unittest.TestCase):
             return
         self.assertFalse(status.profiles[0].valid)
 
+    def test_power_source_boot_object_is_parsed_absent_or_ignored(self):
+        boot = {"power_source": "ac", "ac_profile": "quiet", "battery_profile": None,
+                "profile": "quiet"}
+        status = model.parse_status(json.dumps({"schema_version": 1, "boot": boot}))
+        self.assertEqual(status.boot, boot)
+        self.assertIsNone(model.parse_status('{"schema_version": 1}').boot)
+        for value in ("null", "[]", '"ac"', "3"):
+            with self.subTest(boot=value):
+                self.assertIsNone(model.parse_status(f'{{"schema_version": 1, "boot": {value}}}').boot)
+
     def test_a_machine_with_nothing_configured_yet_still_parses(self):
         status = model.parse_status(
             '{"schema_version":1,"version":"0.3.0","active_profile":"balanced-plus",'
@@ -127,7 +137,7 @@ class ParseDoctorTest(unittest.TestCase):
         self.assertEqual(report.failures, 0)
         self.assertEqual(report.warnings, 3)
         self.assertEqual(report.exit_code, 0)
-        self.assertEqual(len(report.lines), 24)
+        self.assertEqual(len(report.lines), 25)
         smu = next(line for line in report.lines if line.label == "SMU-backend")
         self.assertEqual(smu.status, "WARN")
         self.assertIn("/dev/mem", smu.detail)

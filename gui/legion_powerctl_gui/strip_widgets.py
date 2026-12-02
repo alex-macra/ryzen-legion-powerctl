@@ -33,6 +33,15 @@ def dot_icon(colour: QColor, ratio: float) -> QIcon:
     return QIcon(pixmap)
 
 
+def show_boot_cell(
+    caption_label: QLabel, text_label: QLabel, same_label: QLabel, cell: runstate.BootCell
+) -> None:
+    caption_label.setText(cell.caption)
+    text_label.setText(cell.text)
+    text_label.setAccessibleName(cell.spoken or cell.text)
+    same_label.setText(cell.same)
+
+
 class BadgeHeight(QObject):
     def __init__(self, badge: QWidget) -> None:
         super().__init__(badge)
