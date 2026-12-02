@@ -17,6 +17,17 @@ MAKE_FAKE_ROOT = REPO / "tests" / "fixtures" / "make-fake-root.sh"
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
+GPU_KEYS = [
+    "vendor", "pci_bus_id", "state", "detail", "runtime_status", "mode", "driver_version",
+    "name", "persistence_mode", "power_draw_w", "power_limit_w", "enforced_power_limit_w",
+    "default_power_limit_w", "min_power_limit_w", "max_power_limit_w", "graphics_clock_mhz",
+    "max_graphics_clock_mhz", "power_limit_control", "clock_lock_control",
+]
+GPU_DOCTOR_LABELS = (
+    "GPU", "GPU-services", "GPU-power-limit", "GPU-clocks", "GPU-mode", "GPU-firmware",
+)
+
+
 def make_fake_root(root):
     proc = subprocess.run(
         ["bash", str(MAKE_FAKE_ROOT), str(root)],
@@ -308,6 +319,22 @@ class CliContractTest(unittest.TestCase):
         self.assertIsNotNone(recorded, "LIVE_RECORD_STATES is no longer a one-line array")
         self.assertEqual(assigned | set(recorded.group(1).split()), set(runstate.LIVE_STATES))
         self.assertLessEqual(set(recorded.group(1).split()), assigned)
+
+    def test_the_gpu_object_has_the_documented_keys_in_order(self):
+        proc = self.run_cli("status", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        real = json.loads(proc.stdout)
+        keys = list(real)
+        self.assertEqual(keys.index("gpu") + 1, keys.index("profiles"), "gpu must precede profiles")
+        self.assertEqual(list(real["gpu"]), GPU_KEYS)
+        self.assertEqual(real["gpu"]["state"], "active")
+        self.assertEqual(model.parse_status(proc.stdout).active_profile, "balanced-plus")
+
+    def test_the_default_root_doctor_prints_every_gpu_row(self):
+        report = model.parse_doctor(self.run_cli("doctor").stdout, 0)
+        rows = {line.label: line.status for line in report.lines}
+        for label in GPU_DOCTOR_LABELS:
+            self.assertEqual(rows.get(label), "OK", f"{label} is missing or not OK")
 
     def test_an_apply_records_whether_it_could_verify_the_limits(self):
         self.assertEqual(self.run_cli("apply", "quiet").returncode, 0)

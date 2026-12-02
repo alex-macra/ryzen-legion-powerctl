@@ -36,7 +36,7 @@ printf '#!/bin/sh\n' > "$TMP/bin/legion-powerctl-gui"
 chmod +x "$TMP/bin/systemctl" "$TMP/bin/python3" "$TMP/bin/legion-powerctl-gui"
 
 mkdir -p "$TMP/sysbin"
-for tool in bash awk cat date grep head install mkdir mktemp od readlink rm sed sort tr; do
+for tool in bash awk cat date grep head install mkdir mktemp od readlink rm sed sort timeout tr; do
     ln -sf "$(command -v "$tool")" "$TMP/sysbin/$tool"
 done
 

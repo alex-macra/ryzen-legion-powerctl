@@ -102,6 +102,11 @@ grant does not authorize it. The GUI confirms the reset and any discarded edits.
   a regular file owned by root and not writable by group or others, and every
   directory above it, after symlinks are resolved, is too. Unprivileged
   `doctor` and `status` run it too, so the same check protects them.
+- **`nvidia-smi` is never looked up on `PATH` either.** Whoever runs the CLI, it
+  considers only `/usr/bin/nvidia-smi` and `/usr/local/bin/nvidia-smi`, under the
+  same ownership check, and runs it only with `--query-gpu` or
+  `--query-supported-clocks`. `LEGION_POWERCTL_NVIDIA_SMI_BIN` works only in the
+  test harness.
 - **As root, `powerprofilesctl` and `systemctl` are not looked up on `PATH`
   either.** They come from `/usr/local/sbin`, `/usr/local/bin`, `/usr/sbin`,
   `/usr/bin`, `/sbin` or `/bin`, under the same ownership check. An

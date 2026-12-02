@@ -259,6 +259,29 @@ There is no way to point legion-powerctl at another binary: the
 [SECURITY.md](../SECURITY.md)). To make it use the packaged binary, remove the
 other one as above.
 
+## GPU rows in doctor
+
+The `GPU` rows only read. `doctor` runs `nvidia-smi --query-gpu` and
+`--query-supported-clocks`; `status` runs only the first, and only while the dGPU is
+awake.
+
+- `untested` means the driver's own fields do not rule the power limit or the clock
+  lock out, but nothing short of a write can show whether `nvidia-smi` would accept
+  one, and these checks never write. `not supported by the driver` (`not_supported` in
+  `status --json`) means the driver ruled it out: `power.management` is not
+  `Supported`, the power range is missing or empty, or there is no maximum clock.
+  A reading outside a plausible range (over 400 W or 10000 MHz) also counts as
+  missing, so it can lead to the same answer.
+- `asleep` in `status` means `power/runtime_status` of the dGPU says it is not active
+  (suspended, or in transition).
+  `status` reports what sysfs shows and does not run `nvidia-smi`, which would wake it.
+  `doctor` does run it and says when it woke the GPU.
+- The mode comes from the internal panel: the GPU whose connected `eDP` connector
+  appears under `/sys/class/drm` drives it. NVIDIA there means discrete (dGPU only),
+  AMD or Intel means hybrid. Under Advanced Optimus this can change while running.
+- `GPU-firmware` lists the names of the `lenovo-wmi-other` firmware attributes that
+  concern the GPU. It never reads their values.
+
 ## `Not identified as a Lenovo Legion` on a Legion
 
 The warning is cosmetic and does not stop anything. On Lenovo firmware

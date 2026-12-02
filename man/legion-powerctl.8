@@ -55,10 +55,19 @@ when a confirmed apply no longer holds, NOT in force when an unconfirmed one doe
 not, partly read, or unknown. Reading the SMU needs root; an unprivileged status
 repeats the last root check of the same apply, or says it was not checked. A
 revert is reported, not an error: the exit status stays 0.
+A GPU line (gpu in JSON, null without an NVIDIA display device) reports the NVIDIA
+dGPU read only: its state, power limits and range, and clocks. Status never wakes a
+suspended dGPU: when power/runtime_status says it is asleep it reports it asleep
+from sysfs alone and does not run nvidia-smi.
 .TP
 .B doctor
 Run compatibility and installation checks, including RyzenAdj version,
 Secure Boot/kernel-lockdown state, and conflicting power-management tools.
+Read-only NVIDIA rows follow: the GPU and driver, nvidia-powerd and
+nvidia-persistenced, power limits, clocks, the GPU mode and the Lenovo firmware
+attribute names. They are OK, or WARN when the GPU cannot be read, never FAIL.
+Doctor runs nvidia-smi even when the dGPU is suspended, so it may wake it briefly,
+and says so. Nothing is written to the GPU.
 .TP
 .B repair balanced-plus [--dry-run]
 Back up the existing profile and module configuration, then apply the shipped
@@ -106,7 +115,10 @@ RyzenAdj is never looked up on PATH: only /usr/local/bin/ryzenadj and
 /usr/bin/ryzenadj are used, and only when owned by root and not writable by
 group or others, like every directory above them. As root, powerprofilesctl and systemctl are not looked up on
 PATH either: they come from /usr/local/sbin, /usr/local/bin, /usr/sbin, /usr/bin,
-/sbin or /bin, under the same ownership check.
+/sbin or /bin, under the same ownership check. nvidia-smi is never looked up on
+PATH, whoever runs the command: only /usr/bin/nvidia-smi and
+/usr/local/bin/nvidia-smi are used, under the same ownership check, and only with
+--query-gpu or --query-supported-clocks.
 .SH EXIT STATUS
 0 on success and non-zero on failure. The command never exits 126 or 127 itself: a child that does is reported as 1, because pkexec
 uses those two codes for a dismissed or refused authorization.

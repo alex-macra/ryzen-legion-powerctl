@@ -26,7 +26,7 @@ On Arch and CachyOS this builds a pacman package, so every file is package-owned
 ## Use
 
 ```bash
-legion-powerctl doctor                              # compatibility checks
+legion-powerctl doctor                              # compatibility checks, read-only GPU facts
 sudo legion-powerctl apply balanced-plus --dry-run  # preview, write nothing
 sudo legion-powerctl apply balanced-plus            # apply once
 sudo legion-powerctl enable                         # and at every boot

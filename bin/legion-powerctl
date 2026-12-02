@@ -17,7 +17,8 @@ if (( EUID == 0 )); then
 fi
 if [[ "${LEGION_POWERCTL_TESTING:-0}" != 1 ]]; then
     unset LEGION_POWERCTL_RYZENADJ_BIN LEGION_POWERCTL_POWERPROFILESCTL_BIN \
-        LEGION_POWERCTL_SYSTEMCTL_BIN LEGION_POWERCTL_PYTHON_BIN
+        LEGION_POWERCTL_SYSTEMCTL_BIN LEGION_POWERCTL_PYTHON_BIN \
+        LEGION_POWERCTL_NVIDIA_SMI_BIN
 fi
 
 readonly ETC_DIR="${LEGION_POWERCTL_ETC_DIR:-/etc/legion-powerctl}"
@@ -34,6 +35,9 @@ readonly SMU_SYSFS_DIR="${LEGION_POWERCTL_SMU_SYSFS_DIR:-/sys/kernel/ryzen_smu_d
 readonly LOCKDOWN_PATH="${LEGION_POWERCTL_LOCKDOWN_PATH:-/sys/kernel/security/lockdown}"
 readonly DEV_MEM_PATH="${LEGION_POWERCTL_DEV_MEM_PATH:-/dev/mem}"
 readonly MODULES_ROOT="${LEGION_POWERCTL_MODULES_ROOT:-/sys/module}"
+readonly PCI_ROOT="${LEGION_POWERCTL_PCI_ROOT:-/sys/bus/pci/devices}"
+readonly DRM_ROOT="${LEGION_POWERCTL_DRM_ROOT:-/sys/class/drm}"
+readonly FIRMWARE_ATTRS_ROOT="${LEGION_POWERCTL_FIRMWARE_ATTRS_ROOT:-/sys/class/firmware-attributes}"
 readonly MODULES_LOAD_CONF="${LEGION_POWERCTL_MODULES_LOAD_CONF:-/etc/modules-load.d/legion-powerctl.conf}"
 readonly SMU_BLACKLIST_FILE="${LEGION_POWERCTL_SMU_BLACKLIST_FILE:-/etc/modprobe.d/legion-powerctl-no-ryzen-smu.conf}"
 readonly GUI_LAUNCHER="${LEGION_POWERCTL_GUI_LAUNCHER:-/usr/bin/legion-powerctl-gui}"
@@ -1632,6 +1636,328 @@ cmd_delete() {
     success "Deleted profile '$name'."
 }
 
+# The NVIDIA dGPU, read only. Reading sysfs vendor, class and power/runtime_status never
+# resumes a suspended dGPU, but nvidia-smi does, so status only runs it on an awake one.
+readonly -a NVIDIA_SMI_DIRS=(/usr/bin /usr/local/bin)
+readonly NVIDIA_QUERY_FIELDS=pci.bus_id,driver_version,persistence_mode,power.management,power.draw,power.limit,enforced.power.limit,power.default_limit,power.min_limit,power.max_limit,clocks.gr,clocks.max.gr,temperature.gpu,utilization.gpu,name
+readonly -a NVIDIA_UNITS=(nvidia-powerd nvidia-persistenced)
+
+# shellcheck disable=SC2034
+nv_reset() {
+    NV_BDF="" NV_STATE="" NV_DETAIL="" NV_RUNTIME_STATUS="" NV_RUNTIME_PRESENT=0 NV_WOKE=""
+    NV_SMI="" NV_BUS_RAW="" NV_ROWS=0 NV_DRIVER="" NV_NAME="" NV_PERSISTENCE=""
+    NV_POWER_MANAGEMENT="" NV_DRAW_W="" NV_LIMIT_W="" NV_ENFORCED_W="" NV_DEFAULT_W=""
+    NV_MIN_W="" NV_MAX_W="" NV_CLOCK_MHZ="" NV_MAX_CLOCK_MHZ="" NV_TEMP_C="" NV_UTIL_PCT=""
+    NV_POWER_CONTROL="" NV_CLOCK_CONTROL="" NV_MODE="" NV_PANEL_VENDOR="" NV_PANEL_BDF=""
+    NV_SUPPORTED_MIN_MHZ="" NV_SUPPORTED_MAX_MHZ=""
+}
+nv_reset
+
+nv_clean() {
+    local LC_ALL=C _nv_value="$2"
+    _nv_value="${_nv_value//[[:cntrl:]]/}"
+    _nv_value="${_nv_value#"${_nv_value%%[![:space:]]*}"}"
+    _nv_value="${_nv_value%"${_nv_value##*[![:space:]]}"}"
+    printf -v "$1" '%s' "$_nv_value"
+}
+
+nv_read_file() {
+    local _nv_line=""
+    [[ -r "$2" ]] && { IFS= read -r _nv_line || true; } 2>/dev/null < "$2"
+    nv_clean "$1" "$_nv_line"
+}
+
+nv_first_line() {
+    local LC_ALL=C _nv_line _nv_first=""
+    while IFS= read -r _nv_line; do
+        nv_clean _nv_first "$_nv_line"
+        [[ -z "$_nv_first" ]] || break
+    done <<<"$2"
+    printf -v "$1" '%s' "${_nv_first:0:200}"
+}
+
+nv_milli() {
+    local _nv_int="${2%%.*}" _nv_frac=""
+    [[ "$2" != *.* ]] || _nv_frac="${2#*.}"
+    _nv_frac="${_nv_frac}000"
+    printf -v "$1" '%s' "$(( 10#$_nv_int * 1000 + 10#${_nv_frac:0:3} ))"
+}
+
+# A cell is a number only in the form and range a GPU can report; [N/A], [Not Supported]
+# and bogus readings such as 749.67 W are left empty, never 0. No leading zeros, so the
+# value stays a valid JSON number when printed as nvidia-smi printed it.
+nv_watts() {
+    local _nv_milli=0
+    printf -v "$1" '%s' ""
+    [[ "$2" =~ ^(0|[1-9][0-9]{0,3})(\.[0-9]{1,3})?$ ]] || return 0
+    nv_milli _nv_milli "$2"
+    (( _nv_milli <= 400000 )) || return 0
+    [[ "$3" == draw ]] || (( _nv_milli > 0 )) || return 0
+    printf -v "$1" '%s' "$2"
+}
+
+nv_mhz() {
+    printf -v "$1" '%s' ""
+    [[ "$2" =~ ^[1-9][0-9]{0,4}$ ]] && (( $2 <= 10000 )) || return 0
+    printf -v "$1" '%s' "$2"
+}
+
+nv_version() {
+    printf -v "$1" '%s' ""
+    [[ "$2" =~ ^[0-9]{1,4}(\.[0-9]{1,4}){0,3}$ ]] || return 0
+    printf -v "$1" '%s' "$2"
+}
+
+nv_human() {
+    local value="$1"
+    if [[ -z "$value" ]]; then
+        printf 'unknown'
+        return 0
+    fi
+    if [[ "$value" == *.* ]]; then
+        value="${value%%+(0)}"
+        value="${value%.}"
+    fi
+    printf '%s' "$value"
+}
+
+nv_vendor_name() {
+    case "$1" in
+        0x1002) printf 'AMD' ;;
+        0x8086) printf 'Intel' ;;
+        *) printf 'vendor %s' "${1:-unknown}" ;;
+    esac
+}
+
+resolve_nvidia_smi() {
+    if [[ -n "${LEGION_POWERCTL_NVIDIA_SMI_BIN:-}" ]]; then
+        printf '%s' "$LEGION_POWERCTL_NVIDIA_SMI_BIN"
+        return
+    fi
+    local dir resolved
+    for dir in "${NVIDIA_SMI_DIRS[@]}"; do
+        [[ -f "$dir/nvidia-smi" ]] || continue
+        resolved="$(readlink -f -- "$dir/nvidia-smi" 2>/dev/null || true)"
+        if [[ -n "$resolved" ]] && trusted_executable "$resolved"; then
+            printf '%s' "$resolved"
+            return
+        fi
+    done
+}
+
+nvidia_smi_run() {
+    local seconds="$1" timeout_bin
+    shift
+    timeout_bin="$(resolve_system_command timeout)"
+    if [[ -n "$timeout_bin" && -x "$timeout_bin" ]]; then
+        run_unlocked "$timeout_bin" "$seconds" "$NV_SMI" "$@"
+    else
+        run_unlocked "$NV_SMI" "$@"
+    fi
+}
+
+nvidia_panel_mode() {
+    local LC_ALL=C connector status card pci vendor
+    NV_MODE=unknown NV_PANEL_VENDOR="" NV_PANEL_BDF=""
+    for connector in "$DRM_ROOT"/card*-eDP-*; do
+        nv_read_file status "$connector/status"
+        [[ "$status" == connected ]] || continue
+        card="${connector##*/}"
+        pci="$(readlink -f -- "$DRM_ROOT/${card%%-*}/device" 2>/dev/null || true)"
+        [[ -n "$pci" ]] || continue
+        nv_read_file vendor "$pci/vendor"
+        [[ -n "$vendor" ]] || continue
+        NV_PANEL_VENDOR="$vendor"
+        nv_clean NV_PANEL_BDF "${pci##*/}"
+        NV_MODE=hybrid
+        [[ "$vendor" != 0x10de ]] || NV_MODE=discrete
+        return 0
+    done
+}
+
+# NV_BUS_RAW, NV_TEMP_C and NV_UTIL_PCT are set but never read in this file, hence SC2034.
+# shellcheck disable=SC2034
+nvidia_take_row() {
+    local LC_ALL=C cell value min_milli max_milli
+    local -a cells=()
+    for cell in "$@"; do
+        nv_clean value "$cell"
+        cells+=("$value")
+    done
+    NV_BUS_RAW="${cells[0]}"
+    nv_version value "${cells[1]}"
+    NV_DRIVER="${value:-$NV_DRIVER}"
+    case "${cells[2]}" in
+        Enabled) NV_PERSISTENCE=enabled ;;
+        Disabled) NV_PERSISTENCE=disabled ;;
+    esac
+    NV_POWER_MANAGEMENT="${cells[3]}"
+    nv_watts NV_DRAW_W "${cells[4]}" draw
+    nv_watts NV_LIMIT_W "${cells[5]}" limit
+    nv_watts NV_ENFORCED_W "${cells[6]}" limit
+    nv_watts NV_DEFAULT_W "${cells[7]}" limit
+    nv_watts NV_MIN_W "${cells[8]}" limit
+    nv_watts NV_MAX_W "${cells[9]}" limit
+    nv_mhz NV_CLOCK_MHZ "${cells[10]}"
+    nv_mhz NV_MAX_CLOCK_MHZ "${cells[11]}"
+    if [[ "${cells[12]}" =~ ^[0-9]{1,3}$ ]]; then NV_TEMP_C="${cells[12]}"; fi
+    if [[ "${cells[13]}" =~ ^[0-9]{1,3}$ ]]; then NV_UTIL_PCT="${cells[13]}"; fi
+    NV_NAME="${cells[14]}"
+    [[ "$NV_NAME" != \[*\] ]] || NV_NAME=""
+
+    # No query field says whether -pl or -lgc will be accepted, so a control is only ever
+    # ruled out by the driver's own fields; anything else stays untested until a write.
+    NV_POWER_CONTROL=not_supported
+    if [[ "$NV_POWER_MANAGEMENT" == Supported && -n "$NV_MIN_W" && -n "$NV_MAX_W" ]]; then
+        nv_milli min_milli "$NV_MIN_W"
+        nv_milli max_milli "$NV_MAX_W"
+        (( min_milli >= max_milli )) || NV_POWER_CONTROL=untested
+    fi
+    NV_CLOCK_CONTROL=not_supported
+    [[ -z "$NV_MAX_CLOCK_MHZ" ]] || NV_CLOCK_CONTROL=untested
+}
+
+# Sets the NV_* globals for the first NVIDIA display device on the PCI bus. WAKE=1 lets
+# nvidia-smi resume a suspended dGPU (doctor); WAKE=0 reports it asleep instead.
+nvidia_probe() {
+    local LC_ALL=C wake="${1:-0}" dev nv_dev="" vendor class line rest bus out rc=0 matched=0 i
+    local -a cells=()
+    nv_reset
+    for dev in "$PCI_ROOT"/*; do
+        nv_read_file vendor "$dev/vendor"
+        nv_read_file class "$dev/class"
+        if [[ "$vendor" == 0x10de && "$class" == 0x03* ]]; then
+            nv_dev="$dev"
+            break
+        fi
+    done
+    [[ -n "$nv_dev" ]] || return 0
+    nv_clean NV_BDF "${nv_dev##*/}"
+    if [[ -e "$nv_dev/power/runtime_status" ]]; then
+        NV_RUNTIME_PRESENT=1
+        nv_read_file NV_RUNTIME_STATUS "$nv_dev/power/runtime_status"
+    fi
+    nvidia_panel_mode
+    nv_read_file line "$MODULES_ROOT/nvidia/version"
+    nv_version NV_DRIVER "$line"
+
+    if [[ ! -e "$MODULES_ROOT/nvidia" ]]; then
+        NV_STATE=no_driver
+        return 0
+    fi
+    NV_SMI="$(resolve_nvidia_smi)"
+    if [[ -z "$NV_SMI" || ! -x "$NV_SMI" ]]; then
+        NV_STATE=no_nvidia_smi
+        return 0
+    fi
+    if (( NV_RUNTIME_PRESENT == 1 )) && [[ "$NV_RUNTIME_STATUS" != active && "$NV_RUNTIME_STATUS" != unsupported ]]; then
+        if [[ "$wake" != 1 ]]; then
+            NV_STATE=asleep
+            return 0
+        fi
+        NV_WOKE="${NV_RUNTIME_STATUS:-unknown}"
+    fi
+
+    out="$(nvidia_smi_run 5 "--query-gpu=$NVIDIA_QUERY_FIELDS" --format=csv,noheader,nounits 2>&1)" || rc=$?
+    if (( rc != 0 )); then
+        NV_STATE=unreadable
+        if (( rc == 124 )); then
+            NV_DETAIL="nvidia-smi did not answer within 5 s"
+        else
+            nv_first_line NV_DETAIL "$out"
+            NV_DETAIL="${NV_DETAIL:-nvidia-smi exited $rc}"
+        fi
+        return 0
+    fi
+    # name is the last field, so a comma inside it cannot shift the columns before it.
+    while IFS= read -r line; do
+        rest="$line"
+        cells=()
+        for (( i = 0; i < 14; i++ )); do
+            [[ "$rest" == *,* ]] || continue 2
+            cells+=("${rest%%,*}")
+            rest="${rest#*,}"
+        done
+        cells+=("$rest")
+        NV_ROWS=$(( NV_ROWS + 1 ))
+        nv_clean bus "${cells[0]}"
+        bus="${bus,,}"
+        (( matched == 0 && ${#bus} >= 12 )) && [[ "${bus: -12}" == "$NV_BDF" ]] || continue
+        matched=1
+        nvidia_take_row "${cells[@]}"
+    done <<<"$out"
+    if (( matched == 0 )); then
+        NV_STATE=unreadable
+        NV_DETAIL="nvidia-smi does not list $NV_BDF"
+        return 0
+    fi
+    NV_STATE=active
+}
+
+nvidia_supported_clocks() {
+    local LC_ALL=C out line value rc=0
+    NV_SUPPORTED_MIN_MHZ="" NV_SUPPORTED_MAX_MHZ=""
+    out="$(nvidia_smi_run 5 --query-supported-clocks=graphics --format=csv,noheader,nounits 2>&1)" || rc=$?
+    (( rc == 0 )) || return 0
+    while IFS= read -r line; do
+        nv_clean line "$line"
+        nv_mhz value "$line"
+        [[ -n "$value" ]] || continue
+        if [[ -z "$NV_SUPPORTED_MIN_MHZ" ]] || (( value < NV_SUPPORTED_MIN_MHZ )); then
+            NV_SUPPORTED_MIN_MHZ="$value"
+        fi
+        if [[ -z "$NV_SUPPORTED_MAX_MHZ" ]] || (( value > NV_SUPPORTED_MAX_MHZ )); then
+            NV_SUPPORTED_MAX_MHZ="$value"
+        fi
+    done <<<"$out"
+}
+
+nv_json_number() {
+    if [[ -n "$1" ]]; then
+        printf '%s' "$1"
+    else
+        printf 'null'
+    fi
+}
+
+gpu_json() {
+    if [[ -z "$NV_STATE" ]]; then
+        printf 'null'
+        return 0
+    fi
+    printf '{"vendor":"nvidia","pci_bus_id":"%s","state":"%s","detail":%s' \
+        "$(json_escape "$NV_BDF")" "$NV_STATE" "$(json_string_or_null "$NV_DETAIL")"
+    printf ',"runtime_status":%s,"mode":"%s","driver_version":%s,"name":%s,"persistence_mode":%s' \
+        "$(json_string_or_null "$NV_RUNTIME_STATUS")" "$NV_MODE" \
+        "$(json_string_or_null "$NV_DRIVER")" "$(json_string_or_null "$NV_NAME")" \
+        "$(json_string_or_null "$NV_PERSISTENCE")"
+    printf ',"power_draw_w":%s,"power_limit_w":%s,"enforced_power_limit_w":%s' \
+        "$(nv_json_number "$NV_DRAW_W")" "$(nv_json_number "$NV_LIMIT_W")" \
+        "$(nv_json_number "$NV_ENFORCED_W")"
+    printf ',"default_power_limit_w":%s,"min_power_limit_w":%s,"max_power_limit_w":%s' \
+        "$(nv_json_number "$NV_DEFAULT_W")" "$(nv_json_number "$NV_MIN_W")" \
+        "$(nv_json_number "$NV_MAX_W")"
+    printf ',"graphics_clock_mhz":%s,"max_graphics_clock_mhz":%s' \
+        "$(nv_json_number "$NV_CLOCK_MHZ")" "$(nv_json_number "$NV_MAX_CLOCK_MHZ")"
+    printf ',"power_limit_control":%s,"clock_lock_control":%s}' \
+        "$(json_string_or_null "$NV_POWER_CONTROL")" "$(json_string_or_null "$NV_CLOCK_CONTROL")"
+}
+
+gpu_status_text() {
+    case "$NV_STATE" in
+        '') printf 'no NVIDIA GPU found' ;;
+        active)
+            printf '%s, %s W enforced (range %s-%s W), clocks up to %s MHz' "${NV_NAME:-unknown}" \
+                "$(nv_human "$NV_ENFORCED_W")" "$(nv_human "$NV_MIN_W")" "$(nv_human "$NV_MAX_W")" \
+                "${NV_MAX_CLOCK_MHZ:-unknown}"
+            ;;
+        asleep) printf '%s asleep (runtime_status %s); not woken to read it' "$NV_BDF" "${NV_RUNTIME_STATUS:-unknown}" ;;
+        no_driver) printf '%s, nvidia driver not loaded' "$NV_BDF" ;;
+        no_nvidia_smi) printf '%s, nvidia-smi not found' "$NV_BDF" ;;
+        unreadable) printf '%s, unreadable: %s' "$NV_BDF" "$NV_DETAIL" ;;
+    esac
+}
+
 collect_status() {
     STATUS_RYZENADJ="$(resolve_ryzenadj)"
     STATUS_PPCTL="$(resolve_powerprofilesctl)"
@@ -1657,6 +1983,7 @@ collect_status() {
         [[ -n "$STATUS_SERVICE_ACTIVE" ]] || STATUS_SERVICE_ACTIVE="inactive"
     fi
     collect_live_limits
+    nvidia_probe 0
 }
 
 show_frequency_summary() {
@@ -1878,6 +2205,7 @@ cmd_status_json() {
     fi
     printf ',"last_apply":%s' "$(last_apply_json)"
     printf ',"live_limits":%s' "$(live_limits_json)"
+    printf ',"gpu":%s' "$(gpu_json)"
 
     printf ',"profiles":['
     local files=("$PROFILES_DIR"/*.conf) file name active first=1
@@ -1933,6 +2261,7 @@ cmd_status() {
     printf 'CPU driver:      %s\n' "${STATUS_CPU_DRIVER:-unavailable}"
     printf 'CPU EPP:         %s\n' "${STATUS_CPU_EPP:-unavailable}"
     printf 'RyzenAdj:        %s\n' "${STATUS_RYZENADJ:-not found}"
+    printf 'GPU:             %s\n' "$(gpu_status_text)"
     show_frequency_summary
 
     if [[ -n "$STATUS_SERVICE_ENABLED" ]]; then
@@ -2014,6 +2343,103 @@ dmi_matches() {
     for needle in "$@"; do
         [[ "$haystack" == *"$needle"* ]] || return 1
     done
+}
+
+nv_unit_states() {
+    local systemctl_bin="$1" unit enabled active joined=""
+    for unit in "${NVIDIA_UNITS[@]}"; do
+        enabled="$("$systemctl_bin" is-enabled "$unit.service" 2>/dev/null || true)"
+        active="$("$systemctl_bin" is-active "$unit.service" 2>/dev/null || true)"
+        nv_first_line enabled "$enabled"
+        nv_first_line active "$active"
+        if [[ -z "$enabled" || "$enabled" == not-found ]]; then
+            joined+="${joined:+, }$unit not installed"
+        else
+            joined+="${joined:+, }$unit ${active:-unknown} ($enabled)"
+        fi
+    done
+    printf '%s' "$joined"
+}
+
+nv_firmware_detail() {
+    local LC_ALL=C attrs="$FIRMWARE_ATTRS_ROOT/lenovo-wmi-other/attributes" entry name gamezone
+    local -a all=() gpu=()
+    gamezone="lenovo-wmi-gamezone not loaded"
+    [[ ! -e "$MODULES_ROOT/lenovo_wmi_gamezone" ]] || gamezone="lenovo-wmi-gamezone loaded"
+    if [[ ! -d "$attrs" ]]; then
+        printf '%s; no lenovo-wmi-other firmware attributes; read only' "$gamezone"
+        return 0
+    fi
+    all=("$attrs"/*/)
+    for entry in "${all[@]}"; do
+        name="${entry%/}"
+        name="${name##*/}"
+        case "$name" in
+            gpu_*|dgpu_*) gpu+=("${name//[[:cntrl:]]/}") ;;
+        esac
+    done
+    if (( ${#gpu[@]} > 0 )); then
+        printf '%s; lenovo-wmi-other: %d attributes, GPU ones: %s; read only' "$gamezone" "${#all[@]}" "${gpu[*]}"
+    else
+        printf '%s; lenovo-wmi-other: %d attributes, none for the GPU; read only' "$gamezone" "${#all[@]}"
+    fi
+}
+
+# Read-only NVIDIA rows. They are OK, or WARN when the read itself failed, and never FAIL,
+# so a machine without a working dGPU stack can still pass the doctor gate of enable.
+doctor_gpu_rows() {
+    local systemctl_bin="$1" woke="" change lock supported
+    GPU_DOCTOR_WARNINGS=0
+    nvidia_probe 1
+    if [[ -z "$NV_STATE" ]]; then
+        doctor_line OK GPU "no NVIDIA GPU on the PCI bus (a firmware setting that leaves only the integrated GPU also hides it)"
+        doctor_line OK GPU-firmware "$(nv_firmware_detail)"
+        return 0
+    fi
+    case "$NV_STATE" in
+        no_driver)
+            doctor_line OK GPU "NVIDIA GPU at $NV_BDF; the nvidia driver is not loaded, so nothing more is read"
+            ;;
+        no_nvidia_smi)
+            doctor_line WARN GPU "NVIDIA GPU at $NV_BDF with driver ${NV_DRIVER:-unknown}, but no root-owned nvidia-smi in /usr/bin or /usr/local/bin; install nvidia-utils"
+            GPU_DOCTOR_WARNINGS=1
+            ;;
+        unreadable)
+            doctor_line WARN GPU "NVIDIA GPU at $NV_BDF: nvidia-smi failed: $NV_DETAIL"
+            GPU_DOCTOR_WARNINGS=1
+            ;;
+        *)
+            [[ -z "$NV_WOKE" ]] || woke="; it was asleep (runtime_status $NV_WOKE) and this check woke it"
+            doctor_line OK GPU "${NV_NAME:-unknown} at $NV_BDF, driver ${NV_DRIVER:-unknown}$woke"
+            ;;
+    esac
+
+    if [[ -n "$systemctl_bin" && -x "$systemctl_bin" ]]; then
+        doctor_line OK GPU-services "$(nv_unit_states "$systemctl_bin"), persistence mode ${NV_PERSISTENCE:-unknown}"
+    else
+        doctor_line OK GPU-services "systemctl unavailable, persistence mode ${NV_PERSISTENCE:-unknown}"
+    fi
+
+    if [[ "$NV_STATE" == active ]]; then
+        change="untested, this check never writes"
+        [[ "$NV_POWER_CONTROL" == untested ]] || change="not supported by the driver"
+        doctor_line OK GPU-power-limit "enforced $(nv_human "$NV_ENFORCED_W") W, requested $(nv_human "$NV_LIMIT_W") W, default $(nv_human "$NV_DEFAULT_W") W, range $(nv_human "$NV_MIN_W")-$(nv_human "$NV_MAX_W") W, drawing $(nv_human "$NV_DRAW_W") W; changing it: $change"
+        nvidia_supported_clocks
+        supported="supported range unknown"
+        [[ -z "$NV_SUPPORTED_MIN_MHZ" ]] || supported="supported $NV_SUPPORTED_MIN_MHZ-$NV_SUPPORTED_MAX_MHZ MHz"
+        lock="untested, this check never writes"
+        [[ "$NV_CLOCK_CONTROL" == untested ]] || lock="not supported by the driver"
+        doctor_line OK GPU-clocks "graphics ${NV_CLOCK_MHZ:-unknown} MHz now, ${NV_MAX_CLOCK_MHZ:-unknown} MHz design max, $supported; clock lock: $lock"
+    fi
+
+    if [[ "$NV_MODE" == discrete ]]; then
+        doctor_line OK GPU-mode "discrete (dGPU only): the internal panel is driven by the NVIDIA GPU"
+    elif [[ "$NV_MODE" == hybrid ]]; then
+        doctor_line OK GPU-mode "hybrid: the internal panel is driven by the $(nv_vendor_name "$NV_PANEL_VENDOR") GPU at $NV_PANEL_BDF"
+    else
+        doctor_line OK GPU-mode "unknown: no connected internal panel (eDP) found"
+    fi
+    doctor_line OK GPU-firmware "$(nv_firmware_detail)"
 }
 
 cmd_doctor() {
@@ -2247,6 +2673,9 @@ cmd_doctor() {
                 ;;
         esac
     fi
+
+    doctor_gpu_rows "$systemctl_bin"
+    warnings=$(( warnings + GPU_DOCTOR_WARNINGS ))
 
     if [[ -n "$systemctl_bin" && -x "$systemctl_bin" ]]; then
         doctor_line OK systemd "$systemctl_bin"

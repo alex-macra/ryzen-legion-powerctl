@@ -299,6 +299,20 @@ project uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `doctor` prints up to six read-only NVIDIA rows after `Limits`: `GPU` (identity and
+  driver), `GPU-services` (`nvidia-powerd`, `nvidia-persistenced`, persistence mode),
+  `GPU-power-limit` and `GPU-clocks` (each with whether its limit or clock lock looks
+  settable, `untested` or `not supported by the driver`), `GPU-mode` (hybrid or
+  discrete, from the internal panel) and `GPU-firmware` (Lenovo firmware attribute
+  names, never values). Without a device only `GPU` and `GPU-firmware` print, and
+  without a readable GPU the limit and clock rows are left out.
+  They are OK, or WARN when the GPU cannot be read, never FAIL, so `enable` is
+  unchanged. `doctor` may wake a suspended dGPU and says so. `nvidia-smi` comes only
+  from a root-owned `/usr/bin` or `/usr/local/bin`, never from `PATH`.
+- `status --json` gains a `gpu` object (null without an NVIDIA display device; schema 1,
+  additive) and the text `status` a `GPU:` line. `status` never wakes a suspended
+  dGPU: it reports it `asleep` without running `nvidia-smi`. Unsupported or implausible
+  readings are null, never 0.
 - `status` reads the SMU limits back and compares them with the last apply, so a limit
   that firmware overwrote after an apply no longer shows as confirmed. The text output
   gains a `Live limits:` line and `status --json` a `live_limits` object (`in_force`,

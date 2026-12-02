@@ -31,6 +31,11 @@ LOG="$FAKE_ROOT/commands.log"
 RYZENADJ_STATE="$FAKE_ROOT/ryzenadj-limits"
 HWMON="$FAKE_ROOT/sys/class/hwmon"
 POWER_SUPPLY="$FAKE_ROOT/sys/class/power_supply"
+PCI_DEVICES="$FAKE_ROOT/sys/bus/pci/devices"
+GPU_PCI="$PCI_DEVICES/0000:01:00.0"
+IGPU_PCI="$PCI_DEVICES/0000:06:00.0"
+DRM="$FAKE_ROOT/sys/class/drm"
+FW_ATTRS="$FAKE_ROOT/sys/class/firmware-attributes"
 FAKE_EXTRA_POLICIES="${LEGION_FAKE_EXTRA_POLICIES:-0}"
 FAKE_BOOST_SHAPE="${LEGION_FAKE_BOOST_SHAPE:-amd-pstate-611}"
 
@@ -103,6 +108,29 @@ mkdir -p "$SYSFS/cpu0"
 ln -sfn ../cpufreq/policy0 "$SYSFS/cpu0/cpufreq"
 
 : > "$DEV_MEM"
+
+# A hybrid laptop: the AMD iGPU drives the eDP panel and the NVIDIA dGPU is awake. The
+# DRM device links are relative, as in sysfs, so readlink -f lands on the PCI directory.
+mkdir -p "$PCI_DEVICES/0000:00:00.0" "$GPU_PCI/power" "$IGPU_PCI" \
+    "$DRM/card0" "$DRM/card1" "$DRM/card1-eDP-1" "$DRM/card0-DP-1" \
+    "$MODULES/nvidia" "$MODULES/lenovo_wmi_gamezone" \
+    "$FW_ATTRS/lenovo-wmi-other/attributes/ppt_pl1_spl" \
+    "$FW_ATTRS/lenovo-wmi-other/attributes/ppt_pl2_sppt" \
+    "$FW_ATTRS/lenovo-wmi-other/attributes/ppt_pl3_fppt"
+printf '0x1022\n' > "$PCI_DEVICES/0000:00:00.0/vendor"
+printf '0x060000\n' > "$PCI_DEVICES/0000:00:00.0/class"
+printf '0x10de\n' > "$GPU_PCI/vendor"
+printf '0x030000\n' > "$GPU_PCI/class"
+printf '0\n' > "$GPU_PCI/boot_vga"
+printf 'active\n' > "$GPU_PCI/power/runtime_status"
+printf '0x1002\n' > "$IGPU_PCI/vendor"
+printf '0x030000\n' > "$IGPU_PCI/class"
+printf '1\n' > "$IGPU_PCI/boot_vga"
+ln -sfn ../../../bus/pci/devices/0000:01:00.0 "$DRM/card0/device"
+ln -sfn ../../../bus/pci/devices/0000:06:00.0 "$DRM/card1/device"
+printf 'connected\n' > "$DRM/card1-eDP-1/status"
+printf 'disconnected\n' > "$DRM/card0-DP-1/status"
+printf '580.95.05\n' > "$MODULES/nvidia/version"
 
 fake_add_policy() {
     local index="$1"
@@ -291,16 +319,97 @@ stress-ng: info: [4242] successful run completed in 2.00s
 EOF_METRICS
 EOF_FAKE
 
+# nvidia-smi answers --query-gpu and --query-supported-clocks in the real
+# csv,noheader,nounits shape: the requested fields in order, joined by ", ".
+# The defaults are illustrative values from other machines, not the Legion's.
 cat > "$FAKEBIN/nvidia-smi" <<'EOF_FAKE'
 #!/usr/bin/env bash
-[[ -n "${LEGION_FAKE_NO_NVIDIA:-}" ]] && exit 1
-printf '%s, %s, %s, %s\n' "${LEGION_FAKE_GPU_W:-140.5}" \
-    "${LEGION_FAKE_GPU_LIMIT_W:-175.0}" "${LEGION_FAKE_GPU_TEMP_C:-72}" \
-    "${LEGION_FAKE_GPU_UTIL:-98}"
+[[ -z "${LEGION_FAKE_NVIDIA_SMI_CALLS:-}" ]] || printf 'nvidia-smi %s\n' "$*" >> "$LEGION_FAKE_NVIDIA_SMI_CALLS"
+[[ -z "${LEGION_FAKE_NVIDIA_SMI_SLEEP:-}" ]] || sleep "$LEGION_FAKE_NVIDIA_SMI_SLEEP"
+if [[ -n "${LEGION_FAKE_NO_NVIDIA:-}" ]]; then
+    message="NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver. Make sure that the latest NVIDIA driver is installed and running."
+    printf '%s\n' "${LEGION_FAKE_NVIDIA_SMI_ERROR:-$message}"
+    exit 9
+fi
+query="" supported="" format=""
+for arg in "$@"; do
+    case "$arg" in
+        --query-gpu=*) query="${arg#*=}" ;;
+        --query-supported-clocks=*) supported="${arg#*=}" ;;
+        --format=*) format="${arg#*=}" ;;
+    esac
+done
+if [[ -z "$query" && -z "$supported" ]]; then
+    printf 'nvidia-smi %s\n' "$*" >> "${LEGION_TEST_LOG:?}"
+    printf 'All done.\n'
+    exit 0
+fi
+[[ "$format" == csv,noheader,nounits ]] || exit 2
+if [[ -n "$supported" ]]; then
+    [[ "$supported" == graphics || "$supported" == gr ]] || exit 2
+    for clock in ${LEGION_FAKE_GPU_SUPPORTED_GR:-3090 2550 1500 900 210}; do
+        printf '%s\n' "$clock"
+    done
+    exit "${LEGION_FAKE_GPU_SUPPORTED_EXIT:-0}"
+fi
+field_value() {
+    case "$1" in
+        pci.bus_id) printf '%s' "$2" ;;
+        driver_version) printf '%s' "${LEGION_FAKE_GPU_DRIVER:-580.95.05}" ;;
+        persistence_mode) printf '%s' "${LEGION_FAKE_GPU_PERSISTENCE:-Disabled}" ;;
+        power.management) printf '%s' "${LEGION_FAKE_GPU_POWER_MANAGEMENT:-Supported}" ;;
+        power.draw) printf '%s' "${LEGION_FAKE_GPU_W:-140.5}" ;;
+        power.limit) printf '%s' "${LEGION_FAKE_GPU_REQUESTED_W:-175.00}" ;;
+        enforced.power.limit) printf '%s' "${LEGION_FAKE_GPU_LIMIT_W:-175.0}" ;;
+        power.default_limit) printf '%s' "${LEGION_FAKE_GPU_DEFAULT_W:-80.00}" ;;
+        power.min_limit) printf '%s' "${LEGION_FAKE_GPU_MIN_W:-5.00}" ;;
+        power.max_limit) printf '%s' "${LEGION_FAKE_GPU_MAX_W:-175.00}" ;;
+        clocks.gr) printf '%s' "${LEGION_FAKE_GPU_CLOCK_MHZ:-2610}" ;;
+        clocks.max.gr) printf '%s' "${LEGION_FAKE_GPU_MAX_CLOCK_MHZ:-3090}" ;;
+        temperature.gpu) printf '%s' "${LEGION_FAKE_GPU_TEMP_C:-72}" ;;
+        utilization.gpu) printf '%s' "${LEGION_FAKE_GPU_UTIL:-98}" ;;
+        name) printf '%s' "$3" ;;
+        *) return 1 ;;
+    esac
+}
+IFS=, read -r -a fields <<<"$query"
+for field in "${fields[@]}"; do
+    field_value "$field" '' '' >/dev/null || {
+        printf 'Field "%s" is not a valid field to query.\n' "$field" >&2
+        exit 2
+    }
+done
+gpu_row() {
+    local field row="" first=1
+    for field in "${fields[@]}"; do
+        (( first == 1 )) || row+=", "
+        first=0
+        row+="$(field_value "$field" "$1" "$2")"
+    done
+    printf '%s\n' "$row"
+}
+[[ -z "${LEGION_FAKE_GPU_SECOND_BUS_ID:-}" ]] || gpu_row "$LEGION_FAKE_GPU_SECOND_BUS_ID" 'NVIDIA Other GPU'
+gpu_row "${LEGION_FAKE_GPU_BUS_ID:-00000000:01:00.0}" "${LEGION_FAKE_GPU_NAME:-NVIDIA GeForce RTX 5080 Laptop GPU}"
 EOF_FAKE
 
 cat > "$FAKEBIN/systemctl" <<'EOF_FAKE'
 #!/usr/bin/env bash
+unit_state=""
+case "${2:-}" in
+    nvidia-powerd.service) unit_state="${LEGION_FAKE_NVIDIA_POWERD:-active}" ;;
+    nvidia-persistenced.service) unit_state="${LEGION_FAKE_NVIDIA_PERSISTENCED:-inactive}" ;;
+esac
+if [[ -n "$unit_state" && ( "${1:-}" == is-enabled || "${1:-}" == is-active ) ]]; then
+    if [[ "$1" == is-enabled ]]; then
+        [[ "$unit_state" != not-found ]] || { printf 'not-found\n'; exit 1; }
+        printf 'enabled\n'
+        exit 0
+    fi
+    [[ "$unit_state" != not-found ]] || unit_state=inactive
+    printf '%s\n' "$unit_state"
+    [[ "$unit_state" == active ]]
+    exit
+fi
 case "${1:-}" in
     is-enabled) printf 'enabled\n' ;;
     is-active)
@@ -337,10 +446,14 @@ FAKE_ENV=(
     LEGION_POWERCTL_DEV_MEM_PATH="$DEV_MEM"
     LEGION_POWERCTL_LOCKDOWN_PATH="$LOCKDOWN"
     LEGION_POWERCTL_MODULES_ROOT="$MODULES"
+    LEGION_POWERCTL_PCI_ROOT="$PCI_DEVICES"
+    LEGION_POWERCTL_DRM_ROOT="$DRM"
+    LEGION_POWERCTL_FIRMWARE_ATTRS_ROOT="$FW_ATTRS"
     LEGION_POWERCTL_BOOT_ID_PATH="$FAKE_ROOT/boot_id"
     LEGION_POWERCTL_RYZENADJ_BIN="$FAKEBIN/ryzenadj"
     LEGION_POWERCTL_POWERPROFILESCTL_BIN="$FAKEBIN/powerprofilesctl"
     LEGION_POWERCTL_SYSTEMCTL_BIN="$FAKEBIN/systemctl"
+    LEGION_POWERCTL_NVIDIA_SMI_BIN="$FAKEBIN/nvidia-smi"
     LEGION_TEST_LOG="$LOG"
     LEGION_FAKE_RYZENADJ_STATE="$RYZENADJ_STATE"
 )
