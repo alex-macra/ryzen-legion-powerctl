@@ -112,7 +112,7 @@ jobs:
     container: archlinux:base-devel
     steps:
       - name: Install build tools
-        run: pacman -Syu --noconfirm git namcap desktop-file-utils
+        run: pacman -Syu --noconfirm git namcap desktop-file-utils appstream
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build package
         run: |
@@ -133,9 +133,12 @@ jobs:
           namcap "$builddir"/*.pkg.tar.* 2>&1 | tee /tmp/namcap.log
           test "${PIPESTATUS[0]}" -eq 0
           ! grep -E ' E: ' /tmp/namcap.log
-      - name: Validate desktop entry and polkit policy
+      - name: Validate desktop entry, AppStream metainfo and polkit policy
         run: |
           desktop-file-validate desktop/legion-powerctl.desktop
+          # Fails on a missing appstreamcli rather than printing the skip marker.
+          command -v appstreamcli
+          make lint-metainfo
           # policyconfig-1.dtd ships with polkit, not with libxml2.
           pacman -S --noconfirm libxml2 polkit
           xmllint --noout --nonet --dtdvalid \
@@ -149,3 +152,23 @@ jobs:
           cp 'systemd/legion-powerctl-reapply@.service' "$RUNNER_TEMP/legion-powerctl-reapply@resume.service"
           systemd-analyze verify "$RUNNER_TEMP/legion-powerctl-reapply@resume.service"
           udevadm verify --resolve-names=never udev/85-legion-powerctl.rules
+
+  rpm-package:
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    steps:
+      - name: Install build tools
+        run: dnf -y install git make tar gzip rpm-build rpmlint systemd-rpm-macros desktop-file-utils appstream
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build and lint the RPM
+        # Built from the same `make dist` tarball the Arch job uses. %check validates the
+        # installed desktop entry and metainfo; rpmlint exits nonzero on any error that
+        # the rpmlintrc, where each filter says why, does not name.
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          top="$(mktemp -d)"
+          mkdir -p "$top/SOURCES"
+          make dist DISTDIR="$top/SOURCES"
+          rpmbuild -ba --define "_topdir $top" packaging/rpm/legion-powerctl.spec
+          rpmlint -r packaging/rpm/legion-powerctl.rpmlintrc \
+            packaging/rpm/legion-powerctl.spec "$top"/SRPMS/*.rpm "$top"/RPMS/noarch/*.rpm

@@ -101,14 +101,16 @@ limits. It restores your running profile afterward. `balanced-plus` stays capped
 
 ## Requirements
 
-- An Arch-based distribution with systemd and Bash 5
+- An Arch-based distribution with systemd and Bash 5. A Fedora RPM spec is prepared in
+  [packaging/rpm](packaging/rpm/legion-powerctl.spec), but it is unpublished and has not been
+  installed on Fedora hardware; see [packaging/README.md](packaging/README.md)
 - An AMD Ryzen processor supported by RyzenAdj
 - `ryzenadj` **0.19.0 or newer** from the AUR, the first release with Fire Range/HX support
 - `flock` (util-linux) to prevent overlapping power operations
 - Python 3 and `setsid` (util-linux) for the measurement harness
 - Optional: `powerprofilesctl`; `pyside6` and `polkit` for the GUI; Python 3 for the GUI launcher
 
-The profiles were developed on one Lenovo Legion Pro 7 with a Ryzen 9 9955HX3D, and those observations were informal rather than benchmarks; [docs/TUNING.md](docs/TUNING.md) and `legion-powerbench` exist so the next set of numbers does not have to be. Automated verification is headless: the GUI has been exercised only offscreen, the polkit prompts have never been displayed, and the built package has not been installed on a real Arch system. Compatibility reports from other AMD Legion models are the most useful contribution right now.
+The profiles were developed on one Lenovo Legion Pro 7 with a Ryzen 9 9955HX3D, and those observations were informal rather than benchmarks; [docs/TUNING.md](docs/TUNING.md) and `legion-powerbench` exist so the next set of numbers does not have to be. Automated verification is headless: the GUI has been exercised only offscreen, the polkit prompts have never been displayed, and the built package has not been installed on a real Arch system. Compatibility reports from other AMD Legion models are the most useful contribution right now: file one with the [compatibility report form](https://github.com/alex-macra/ryzen-legion-powerctl/issues/new?template=compatibility-report.yml), and reports whose authors agree are listed in [docs/TESTED-MODELS.md](docs/TESTED-MODELS.md).
 
 ## Documentation
 
@@ -119,6 +121,7 @@ The profiles were developed on one Lenovo Legion Pro 7 with a Ryzen 9 9955HX3D, 
 | [Profiles](docs/PROFILES.md) | Every profile field and what it accepts |
 | [Tuning](docs/TUNING.md) | How to find which limit is binding, and measure a change instead of guessing at it |
 | [Troubleshooting](docs/TROUBLESHOOTING.md) | Keyed by the error you actually see, starting with recovery |
+| [Tested models](docs/TESTED-MODELS.md) | Machines it has been reported on, from compatibility reports, plus the development machine |
 | [Firmware events](docs/FIRMWARE-EVENTS.md) | The protocol for finding out which events (suspend, AC, Fn+Q) revert the limits, and the table its results go in |
 | [Architecture](docs/ARCHITECTURE.md) | How the CLI, the GUI and the boot service fit together |
 | [Interface](docs/UI.md) | Why Qt Widgets, how the window is laid out, and the accessibility account |

@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: MIT
+# Ryzen is AMD's processor brand, the one word the summary and description
+# cannot do without; the dictionary does not know it.
+addFilter("spelling-error .*'Ryzen'")

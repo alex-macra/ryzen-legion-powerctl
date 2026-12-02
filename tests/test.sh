@@ -601,6 +601,8 @@ assert_contains './usr/lib/systemd/system/legion-powerctl-reapply@.service' "$ma
     'install-files did not install the reapply unit'
 assert_contains './usr/lib/udev/rules.d/85-legion-powerctl.rules' "$manifest_files" \
     'install-files did not install the udev rule'
+assert_contains './usr/share/metainfo/io.github.alexmacra.legion-powerctl.metainfo.xml' "$manifest_files" \
+    'install-files did not install the AppStream metainfo'
 refute_contains './etc/' "$manifest_files" 'install-files wrote into the configuration directory'
 refute_contains '.png' "$manifest_all" 'the design screenshots are being shipped into DOCDIR again'
 
@@ -1320,7 +1322,8 @@ printf 'Test 67: the gate summary names the commit, the machine, the tools and e
 fish_marker="$(gate_marker fish)"
 ruff_marker="$(gate_marker ruff)"
 shellcheck_marker="$(gate_marker shellcheck)"
-for gate_tool in fish ruff shellcheck; do
+appstream_marker="$(gate_marker appstreamcli)"
+for gate_tool in fish ruff shellcheck appstreamcli; do
     assert_eq '1' "$(gate_marker "$gate_tool" | grep -c .)" \
         "the Makefile no longer prints one skip line for $gate_tool in the shape the summary reads"
 done
@@ -1412,12 +1415,13 @@ assert_eq "$(printf 'SKIPPED: %s\n' '1 of 419 GUI tests - <path> has no PySide6'
 refute_contains 'gatefixture' "$gate_out" 'a home directory from a skip reason reached the summary'
 
 printf 'Test 69: a lint that did not run for a missing tool is a skip\n'
-printf '%s\n' "$ruff_marker" "$shellcheck_marker" > "$TMP/gate-not-run.log"
+printf '%s\n' "$ruff_marker" "$shellcheck_marker" "$appstream_marker" > "$TMP/gate-not-run.log"
 gate_out="$(gate_summary check "$TMP/gate-not-run.log" 0)"
 assert_eq "$(printf 'SKIPPED: %s\n' 'Python lint - ruff not installed' 'ShellCheck - shellcheck not installed' \
+    'AppStream metainfo validation - appstreamcli not installed' \
     'end-to-end tier - not part of make check')" "$(gate_skips "$gate_out")" \
-    'the two lints that did not run are not both in the summary'
-assert_eq 'result:  PASSED WITH 3 SKIPS - not a full pass' "$(tail -n 1 <<<"$gate_out")" \
+    'the three lints that did not run are not all in the summary'
+assert_eq 'result:  PASSED WITH 4 SKIPS - not a full pass' "$(tail -n 1 <<<"$gate_out")" \
     'the result does not count the lints that did not run'
 
 printf 'Test 70: each case a suite skipped is quoted, and a path in it never reaches the summary\n'
@@ -1734,5 +1738,105 @@ refute_contains 'udevadm' "$(<"$TMP/script-install.log")" 'install.sh ran udevad
 assert_file_contains 'enable_service' "$TMP/script-install.log" 'install.sh without udevadm did not finish'
 assert_contains 'applies nothing unless REAPPLY_ON' "$(<"$udev_rule")" \
     'the udev rule no longer says it applies nothing until REAPPLY_ON names ac'
+
+printf 'Test 82: the AppStream metainfo names the shipped desktop file, the newest release and installed binaries\n'
+metainfo_rel='desktop/io.github.alexmacra.legion-powerctl.metainfo.xml'
+metainfo="$ROOT_DIR/$metainfo_rel"
+meta_id="$(sed -n 's|^ *<id>\(.*\)</id>$|\1|p' "$metainfo")"
+assert_eq 'io.github.alexmacra.legion-powerctl' "$meta_id" 'the metainfo id is not the one its file name carries'
+assert_file_contains "<action id=\"$meta_id." "$ROOT_DIR/packaging/polkit/io.github.alexmacra.legion-powerctl.policy" \
+    'the metainfo id is no longer the polkit action prefix'
+launchables="$(sed -n 's|.*<launchable type="desktop-id">\(.*\)</launchable>.*|\1|p' "$metainfo")"
+assert_eq 'legion-powerctl.desktop' "$launchables" 'the metainfo does not launch exactly the shipped desktop file'
+[[ -f "$ROOT_DIR/desktop/$launchables" ]] || {
+    printf 'FAIL: the metainfo launches desktop/%s, which does not exist\n' "$launchables" >&2
+    exit 1
+}
+assert_contains "./usr/share/applications/$launchables" "$manifest_files" \
+    'install-files does not install the desktop file the metainfo launches'
+newest_heading="$(sed -n 's/^## \([0-9][0-9.]*\) - \([0-9-]*\)$/\1 \2/p' "$ROOT_DIR/CHANGELOG.md" | head -n 1)"
+assert_match "$newest_heading" '[0-9]*.[0-9]*.[0-9]* [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' \
+    'the newest CHANGELOG heading could not be read as a version and a date'
+first_release="$(sed -n 's|.*<release version="\([^"]*\)" date="\([^"]*\)".*|\1 \2|p' "$metainfo" | head -n 1)"
+assert_eq "$newest_heading" "$first_release" \
+    'the first metainfo release is not the version and date of the newest CHANGELOG heading'
+meta_binaries="$(sed -n 's|^ *<binary>\(.*\)</binary>$|\1|p' "$metainfo")"
+assert_eq "$(printf '%s\n' legion-powerctl legion-powerctl-gui legion-powerbench)" "$meta_binaries" \
+    'the metainfo does not provide exactly the three shipped binaries'
+while IFS= read -r meta_binary; do
+    assert_contains "./usr/bin/$meta_binary" "$manifest_files" \
+        "the metainfo provides $meta_binary, which install-files does not put in usr/bin"
+done <<<"$meta_binaries"
+assert_contains "appstreamcli validate --no-net --explain $metainfo_rel" \
+    "$(MAKEFLAGS='' make -n -C "$ROOT_DIR" check-gates 2>&1)" \
+    'make check no longer validates the metainfo offline'
+appstream_stand="$TMP/appstream-stand"
+mkdir -p "$appstream_stand"
+gate_stub "$appstream_stand/appstreamcli" \
+    "printf '%s\\n' \"\$*\" > \"$TMP/appstreamcli.args\"; printf 'W: releases-not-in-order\\n'; exit 3"
+appstream_rc=0
+appstream_out="$(MAKEFLAGS='' PATH="$appstream_stand:$PATH" make -s -C "$ROOT_DIR" lint-metainfo 2>&1)" || appstream_rc=$?
+assert_eq "validate --no-net --explain $metainfo_rel" "$(<"$TMP/appstreamcli.args")" \
+    'lint-metainfo does not run appstreamcli validate offline on the metainfo'
+assert_contains 'releases-not-in-order' "$appstream_out" 'lint-metainfo hid what appstreamcli reported'
+[[ "$appstream_rc" != 0 ]] || {
+    printf 'FAIL: lint-metainfo passed although appstreamcli reported a warning\n' >&2
+    exit 1
+}
+
+printf 'Test 83: every TESTED-MODELS column but Report is a field of the compatibility form, whose ids are unique\n'
+compat_form="$ROOT_DIR/.github/ISSUE_TEMPLATE/compatibility-report.yml"
+models_header="$(grep -m 1 '^| Laptop model |' "$ROOT_DIR/docs/TESTED-MODELS.md")"
+assert_eq '| Laptop model | CPU | GPU | Distribution and kernel | legion-powerctl version | RyzenAdj package/version | Outcome | Events that overwrite the limits | Report |' \
+    "$models_header" 'the TESTED-MODELS table header changed'
+form_labels="$(sed -n 's/^      label: //p' "$compat_form")"
+# Prints each column of a table header, except Report, that is not exactly one form label.
+unlabelled_columns() {
+    local column
+    while IFS= read -r column; do
+        [[ "$column" != Report ]] || continue
+        [[ "$(grep -cFx -- "$column" <<<"$form_labels" || true)" == 1 ]] || printf '%s\n' "$column"
+    done < <(sed -e 's/^| //' -e 's/ |$//' -e 's/ | /\n/g' <<<"$1")
+}
+assert_eq 'BIOS' "$(unlabelled_columns '| Laptop model | CPU | BIOS | Report |')" \
+    'the check does not report a column the compatibility form has no field for'
+assert_eq '' "$(unlabelled_columns "$models_header")" \
+    'these TESTED-MODELS columns are not exactly one field label of the compatibility form'
+form_ids="$(sed -n 's/^    id: //p' "$compat_form")"
+assert_eq '' "$(sort <<<"$form_ids" | uniq -d)" 'the compatibility form repeats a field id'
+for form_id in safety-checks laptop-model cpu distribution-kernel ryzenadj-version profile diagnostics \
+    overwrite-events result gpu legion-powerctl-version outcome listing; do
+    assert_eq '1' "$(grep -cFx -- "$form_id" <<<"$form_ids" || true)" \
+        "the compatibility form lost the field id $form_id"
+done
+assert_contains '- label: You may add this report to docs/TESTED-MODELS.md.' "$(<"$compat_form")" \
+    'the compatibility form no longer asks for consent to list the report'
+
+printf 'Test 84: verify-versions names the RPM spec and the metainfo when either disagrees\n'
+version_tree="$TMP/version-tree"
+mkdir -p "$version_tree"
+tar -c -C "$ROOT_DIR" --exclude=./.git --exclude=./dist . | tar -x -C "$version_tree"
+cli_version="$(make -s -C "$ROOT_DIR" print-version)"
+version_out="$(MAKEFLAGS='' make -s -C "$version_tree" verify-versions 2>&1)"
+assert_contains "/ RPM $cli_version / metainfo $cli_version" "$version_out" \
+    'verify-versions does not print the RPM and metainfo versions'
+spec_copy="$version_tree/packaging/rpm/legion-powerctl.spec"
+meta_copy="$version_tree/desktop/io.github.alexmacra.legion-powerctl.metainfo.xml"
+cp "$spec_copy" "$TMP/spec.orig"
+sed -i 's/^Version:\([[:space:]]*\).*/Version:\19.9.9/' "$spec_copy"
+version_rc=0
+version_out="$(MAKEFLAGS='' make -s -C "$version_tree" verify-versions 2>&1)" || version_rc=$?
+assert_eq '2' "$version_rc" 'verify-versions passed with a mismatched RPM spec Version'
+assert_contains 'RPM 9.9.9' "$version_out" 'verify-versions did not print the mismatched RPM version'
+assert_contains 'the RPM spec, and the AppStream metainfo' "$version_out" \
+    'the mismatch message does not name the RPM spec and the metainfo'
+cp "$TMP/spec.orig" "$spec_copy"
+sed -i '0,/<release version="[^"]*"/s//<release version="9.9.9"/' "$meta_copy"
+version_rc=0
+version_out="$(MAKEFLAGS='' make -s -C "$version_tree" verify-versions 2>&1)" || version_rc=$?
+assert_eq '2' "$version_rc" 'verify-versions passed with a mismatched metainfo release'
+assert_contains 'metainfo 9.9.9' "$version_out" 'verify-versions did not print the mismatched metainfo version'
+assert_contains 'the RPM spec, and the AppStream metainfo' "$version_out" \
+    'the mismatch message does not name the RPM spec and the metainfo'
 
 printf 'All tests passed.\n'

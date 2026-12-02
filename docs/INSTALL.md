@@ -55,6 +55,28 @@ hand:
 ./install.sh --install-ryzenadj --migrate-legacy --no-enable
 ```
 
+### Fedora (RPM, unpublished)
+
+`packaging/rpm/legion-powerctl.spec` builds a Fedora package from the `make dist`
+tarball. It is not published anywhere and has not been installed on Fedora hardware, so
+treat it as experimental. To build and install it locally from a committed checkout:
+
+```bash
+sudo dnf install rpm-build make systemd-rpm-macros desktop-file-utils appstream
+top="$(mktemp -d)"; mkdir -p "$top/SOURCES"
+make dist DISTDIR="$top/SOURCES"
+rpmbuild -ba --define "_topdir $top" packaging/rpm/legion-powerctl.spec
+sudo dnf install "$top"/RPMS/noarch/legion-powerctl-*.rpm
+```
+
+Fedora has no `ryzenadj` package, so the RPM does not depend on one. Build
+[RyzenAdj](https://github.com/FlyGoat/RyzenAdj) from source and install it as root into
+`/usr/local/bin`, where the CLI looks for it. Fedora kernels enable lockdown when Secure
+Boot is on, which blocks RyzenAdj's `/dev/mem` fallback; see
+[Requirements in detail](#requirements-in-detail). The package enables nothing and a fresh
+install boots `balanced`: run `legion-powerctl doctor`, test a profile with `--dry-run` and
+then once, and only after that `sudo legion-powerctl enable`.
+
 ## Requirements in detail
 
 `make` is needed to install or uninstall, because `./install.sh` and `./uninstall.sh`

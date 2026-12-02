@@ -19,11 +19,12 @@ DOCDIR ?= $(PREFIX)/share/doc/legion-powerctl
 DESTDIR ?=
 DISTDIR ?= dist
 FORCE_CONFIG ?= 0
+METAINFO := desktop/io.github.alexmacra.legion-powerctl.metainfo.xml
 VERSION := $(shell sed -n 's/^readonly VERSION="\([^"]*\)".*/\1/p' bin/legion-powerctl)
 
 .PHONY: all install install-files install-config uninstall uninstall-files \
-	check check-gates check-strict check-strict-gates lint-py syntax test test-gui test-e2e \
-	test-e2e-podman \
+	check check-gates check-strict check-strict-gates lint-py lint-metainfo syntax test test-gui \
+	test-e2e test-e2e-podman \
 	dist dev-gui verify-versions print-shell-sources print-version
 
 print-shell-sources:
@@ -69,11 +70,14 @@ verify-versions:
 	gui="$$(sed -n 's/^__version__ = "\([^"]*\)".*/\1/p' gui/legion_powerctl_gui/__init__.py)"; \
 	bench="$$(sed -n 's/^readonly VERSION="\([^"]*\)".*/\1/p' tools/legion-powerbench)"; \
 	man="$$(sed -n 's/^\.TH .*legion-powerctl \([0-9][0-9.]*\).*/\1/p' man/legion-powerctl.8)"; \
-	printf 'CLI %s / PKGBUILD %s / CHANGELOG %s / GUI %s / powerbench %s / man %s\n' \
-		"$$cli" "$$pkg" "$$log" "$$gui" "$$bench" "$$man"; \
+	rpm="$$(sed -n 's/^Version:[[:space:]]*//p' packaging/rpm/legion-powerctl.spec)"; \
+	meta="$$(sed -n 's/.*<release version="\([^"]*\)".*/\1/p' $(METAINFO) | head -n1)"; \
+	printf 'CLI %s / PKGBUILD %s / CHANGELOG %s / GUI %s / powerbench %s / man %s / RPM %s / metainfo %s\n' \
+		"$$cli" "$$pkg" "$$log" "$$gui" "$$bench" "$$man" "$$rpm" "$$meta"; \
 	test -n "$$cli" && test "$$cli" = "$$pkg" && test "$$cli" = "$$log" && \
-		test "$$cli" = "$$gui" && test "$$cli" = "$$bench" && test "$$cli" = "$$man" || \
-		{ printf 'Version mismatch across bin/legion-powerctl, PKGBUILD, CHANGELOG.md, the GUI package, tools/legion-powerbench, and the man page\n' >&2; exit 1; }
+		test "$$cli" = "$$gui" && test "$$cli" = "$$bench" && test "$$cli" = "$$man" && \
+		test "$$cli" = "$$rpm" && test "$$cli" = "$$meta" || \
+		{ printf 'Version mismatch across bin/legion-powerctl, PKGBUILD, CHANGELOG.md, the GUI package, tools/legion-powerbench, the man page, the RPM spec, and the AppStream metainfo\n' >&2; exit 1; }
 
 install: install-files install-config
 
@@ -95,6 +99,7 @@ install-files:
 		install -m0644 "$$module" "$(DESTDIR)$(PREFIX)/share/legion-powerctl/gui/legion_powerctl_gui/$${module##*/}"; \
 	done
 	install -Dm0644 desktop/legion-powerctl.desktop "$(DESTDIR)$(PREFIX)/share/applications/legion-powerctl.desktop"
+	install -Dm0644 $(METAINFO) "$(DESTDIR)$(PREFIX)/share/metainfo/io.github.alexmacra.legion-powerctl.metainfo.xml"
 	install -Dm0644 desktop/legion-powerctl.svg "$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/legion-powerctl.svg"
 	install -Dm0644 desktop/legion-powerctl-symbolic.svg "$(DESTDIR)$(PREFIX)/share/icons/hicolor/symbolic/apps/legion-powerctl-symbolic.svg"
 	install -d -m0755 "$(DESTDIR)$(PREFIX)/share/polkit-1/actions"
@@ -149,6 +154,7 @@ uninstall-files:
 	rm -f "$(DESTDIR)$(PREFIX)/bin/legion-powerctl-gui"
 	rm -rf "$(DESTDIR)$(PREFIX)/share/legion-powerctl"
 	rm -f "$(DESTDIR)$(PREFIX)/share/applications/legion-powerctl.desktop"
+	rm -f "$(DESTDIR)$(PREFIX)/share/metainfo/io.github.alexmacra.legion-powerctl.metainfo.xml"
 	rm -f "$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/legion-powerctl.svg"
 	rm -f "$(DESTDIR)$(PREFIX)/share/icons/hicolor/symbolic/apps/legion-powerctl-symbolic.svg"
 	rm -f "$(DESTDIR)$(PREFIX)/share/polkit-1/actions/io.github.alexmacra.legion-powerctl.policy"
@@ -182,7 +188,14 @@ lint-py:
 		printf 'ruff not installed; the Python lint DID NOT RUN. Use make check-strict.\n'; \
 	fi
 
-check-gates: test test-gui verify-versions lint-py
+lint-metainfo:
+	@if command -v appstreamcli >/dev/null 2>&1; then \
+		appstreamcli validate --no-net --explain $(METAINFO); \
+	else \
+		printf 'appstreamcli not installed; the AppStream metainfo validation DID NOT RUN.\n'; \
+	fi
+
+check-gates: test test-gui verify-versions lint-py lint-metainfo
 	@if command -v shellcheck >/dev/null 2>&1; then \
 		shellcheck $(SHELL_SOURCES); \
 	else \

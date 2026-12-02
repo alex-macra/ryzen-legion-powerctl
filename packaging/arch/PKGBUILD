@@ -5,8 +5,9 @@
 # The ryzenadj dependency is an AUR package makepkg cannot resolve by
 # itself - install it first (paru -S ryzenadj).
 # sha256sums=('SKIP') is only for that local, unreleased tarball. It MUST change
-# before any AUR submission: switch source= to the tagged release tarball
-# (commented below) and generate real checksums with updpkgsums.
+# before any AUR submission: switch source= to the 'make dist' tarball the owner
+# uploads as a release asset at v${pkgver} (commented below) and generate real
+# checksums with updpkgsums. packaging/README.md has the whole checklist.
 pkgname=legion-powerctl
 pkgver=0.3.0
 pkgrel=1
@@ -29,7 +30,9 @@ backup=('etc/legion-powerctl/config.conf'
         'etc/legion-powerctl/profiles.d/performance-capped.conf')
 install=legion-powerctl.install
 source=("${pkgname}-${pkgver}.tar.gz")
-#source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+# Not GitHub's tag archive: it unpacks to ryzen-legion-powerctl-<ver>/, while
+# package() builds in ${pkgname}-${pkgver}/, the prefix 'make dist' writes.
+#source=("${url}/releases/download/v${pkgver}/${pkgname}-${pkgver}.tar.gz")
 sha256sums=('SKIP')
 
 package() {

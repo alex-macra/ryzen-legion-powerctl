@@ -17,6 +17,7 @@
 - `/usr/bin/legion-powerctl-gui`: PySide6 launcher; sets `PYTHONSAFEPATH` and `cd /` before importing anything
 - `/usr/share/legion-powerctl/gui/legion_powerctl_gui/`: the Qt Widgets application, a flat package
 - `/usr/share/polkit-1/actions/io.github.alexmacra.legion-powerctl.policy`: the two-tier authorisation rules the GUI's `pkexec` calls are matched against
+- `/usr/share/metainfo/io.github.alexmacra.legion-powerctl.metainfo.xml`: the AppStream component that lets software centres list the GUI; it launches `legion-powerctl.desktop` and is validated by `make lint-metainfo`
 
 The GUI never runs as root. It shells out to the same `/usr/bin/legion-powerctl`
 through `pkexec`, reads `status --json`, and parses `doctor` output; it holds no

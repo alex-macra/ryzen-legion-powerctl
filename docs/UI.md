@@ -314,7 +314,6 @@ Known gaps, deliberately not addressed yet:
 
 - `desktop/legion-powerctl-symbolic.svg` uses GTK's `#bebebe` recolour sentinel,
   which Breeze does not honour, leaving it at roughly 1.8:1 on a light panel.
-- No AppStream metainfo.
 - **Every contrast number here is computed, not observed.** No automated check
   replaces one pass with Orca, and that has not been done.
 

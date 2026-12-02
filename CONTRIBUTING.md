@@ -38,4 +38,10 @@ Please keep these design constraints:
 - Avoid unofficial EC, VBIOS, or voltage manipulation in this repository.
 - Error messages should state what changed, what did not, and how to recover.
 
-A hardware report should include the laptop model, CPU family, kernel, RyzenAdj version, CPUFreq driver, relevant command output, and whether the settings survived boot, suspend, Fn+Q changes, and AC transitions.
+File a hardware report with the
+[compatibility report form](https://github.com/alex-macra/ryzen-legion-powerctl/issues/new?template=compatibility-report.yml).
+It asks for the laptop model, CPU, GPU, distribution and kernel, the legion-powerctl and
+RyzenAdj versions, the profile, `legion-powerctl doctor` output, and whether the settings
+survived boot, suspend, Fn+Q changes and AC transitions. Tick **Listing** if the report may
+be added to [docs/TESTED-MODELS.md](docs/TESTED-MODELS.md); the table's columns are the
+form's fields.

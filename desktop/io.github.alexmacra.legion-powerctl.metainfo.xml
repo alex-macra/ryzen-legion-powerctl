@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: CC0-1.0 -->
+<component type="desktop-application">
+  <id>io.github.alexmacra.legion-powerctl</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Legion Power Control</name>
+  <summary>Set Ryzen CPU power and thermal limits on Lenovo Legion laptops</summary>
+  <developer id="io.github.alexmacra">
+    <name>Alex Macra</name>
+  </developer>
+  <description>
+    <p>
+      Legion Power Control keeps the sustained and boost power limits and the temperature
+      ceiling of an AMD Ryzen CPU in plain profiles, and applies them through RyzenAdj, once
+      or at every boot.
+    </p>
+    <p>
+      The control panel shows what is running now beside what the next boot applies. Every
+      button maps to a command of the same command-line tool, legion-powerctl, and the
+      privileged ones run through polkit; the panel itself never runs as root. A
+      profile can also cap an NVIDIA GPU power limit and graphics clock, set only through
+      nvidia-smi and only within the range the driver reports. It does not undervolt,
+      overclock, apply GPU offsets, flash a VBIOS or write Lenovo EC fan tables.
+    </p>
+    <p>
+      RyzenAdj writes low-level CPU power-management values, and on an unsupported CPU a
+      write can hang the machine. Start conservatively, preview with a dry run and test
+      stability before enabling boot persistence. Legion is a trademark of Lenovo, used
+      descriptively; this project is not affiliated with Lenovo or AMD.
+    </p>
+  </description>
+  <launchable type="desktop-id">legion-powerctl.desktop</launchable>
+  <url type="homepage">https://github.com/alex-macra/ryzen-legion-powerctl</url>
+  <url type="bugtracker">https://github.com/alex-macra/ryzen-legion-powerctl/issues</url>
+  <url type="vcs-browser">https://github.com/alex-macra/ryzen-legion-powerctl</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Running profile, boot profile and the profile editor</caption>
+      <image>https://raw.githubusercontent.com/alex-macra/ryzen-legion-powerctl/main/docs/design/gui-main-window.png</image>
+    </screenshot>
+  </screenshots>
+  <provides>
+    <binary>legion-powerctl</binary>
+    <binary>legion-powerctl-gui</binary>
+    <binary>legion-powerbench</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.3.0" date="2026-08-14"/>
+  </releases>
+</component>

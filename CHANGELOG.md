@@ -306,6 +306,23 @@ project uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- AppStream metainfo, `io.github.alexmacra.legion-powerctl`, installed to
+  `/usr/share/metainfo` and launching `legion-powerctl.desktop`, so software centres can
+  list the GUI. `make check` validates it with `appstreamcli validate --no-net` in the new
+  `lint-metainfo` gate, where a warning fails and a missing `appstreamcli` is a
+  `SKIPPED:` line; CI's Arch job always runs it. `verify-versions` also compares the RPM
+  `Version:` and the metainfo's newest release.
+- A Fedora RPM spec, `packaging/rpm/legion-powerctl.spec`, built from the `make dist`
+  tarball, with no `ryzenadj` or NVIDIA dependency, scriptlets that run nothing and
+  enable nothing, and a fresh install that boots `balanced`. A new CI job,
+  `rpm-package`, builds it in `fedora:latest` and runs `rpmlint`. `packaging/README.md`
+  lists the AUR and COPR steps and marks each publishing step as the owner's; the
+  PKGBUILD's commented release source now names the `make dist` release asset. Nothing is
+  published, tagged or uploaded, and the RPM has not been installed on Fedora hardware.
+- `docs/TESTED-MODELS.md`, a table of reported machines whose columns are the
+  compatibility form's fields. The form gains `GPU`, `legion-powerctl version`, `Outcome`
+  and a `Listing` consent box; only reports with that box ticked are listed. The one row
+  so far is the development machine, with every unrecorded cell left as `not recorded`.
 - `config.conf` may name `AC_PROFILE=` and `BATTERY_PROFILE=` (hand-edited). The boot
   apply and the resume and AC reapply read the mains adapter under
   `/sys/class/power_supply` and apply the profile for the current source, falling back to
