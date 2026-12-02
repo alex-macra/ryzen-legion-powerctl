@@ -2305,6 +2305,215 @@ run_case case_enable_names_a_boot_service_that_failed_to_start \
 run_case case_status_names_a_failed_boot_apply_that_left_no_record \
     'status names a failed boot apply that left no record'
 
+FIRMWARE_LIMITS=$'stapm=54000\nslow=65000\nfast=65000\ntctl=95'
+
+live_limits_of() {
+    sed -n 's/.*"live_limits":\(null\|{[^}]*}\).*/\1/p' <<<"$1"
+}
+
+write_live_record() {
+    printf 'PROFILE=%s\nAPPLIED_AT=%s\nSTATE=%s\nDETAIL=%s\nCHECKED_AT=2026-08-07T10:00:00+03:00\n' \
+        "$1" "$2" "$3" "$4" > "$STATE/live-limits.env"
+}
+
+case_status_reads_back_limits_that_are_in_force_and_records_it() {
+    local json text err="$FAKE_ROOT_DIR/status-stderr"
+    json="$(run_cli status --json 2>"$err")"
+    assert_eq '{"state":"in_force","source":"live","checked_at":null,"detail":null}' \
+        "$(live_limits_of "$json")" 'status --json did not read the limits back as in force'
+    assert_eq '' "$(<"$err")" 'reading the limits back printed to stderr'
+    text="$(run_cli status)"
+    assert_contains 'Live limits:     in force (read back now)' "$text" \
+        'status did not print the live limits line'
+    assert_eq '' "$(grep -B1 '^Live limits:' <<<"$text" | head -n1)" \
+        'the live limits line is not set off by a blank line'
+    assert_file_contains 'STATE=in_force' "$STATE/live-limits.env" 'the readback was not recorded'
+    assert_file_contains 'PROFILE=balanced-plus' "$STATE/live-limits.env" 'the record names another apply'
+    assert_file_contains 'APPLIED_AT=2026-08-07T09:00:00+03:00' "$STATE/live-limits.env" \
+        'the record is not tied to the apply it checked'
+    assert_eq '644' "$(stat -c %a "$STATE/live-limits.env")" 'the record is not readable by the GUI'
+    assert_eq 'PROFILE APPLIED_AT STATE DETAIL CHECKED_AT' \
+        "$(sed 's/=.*//' "$STATE/live-limits.env" | tr '\n' ' ' | sed 's/ $//')" \
+        'the record keys are not in the documented order'
+}
+
+case_status_says_when_firmware_reverted_the_limits() {
+    printf '%s\n' "$FIRMWARE_LIMITS" > "$RYZENADJ_STATE"
+    local text json rc=0
+    text="$(run_cli status)" || rc=$?
+    assert_eq '0' "$rc" 'a reverted state changed the status exit code'
+    assert_contains 'Live limits:     REVERTED by firmware: STAPM wanted 70, reads 54' "$text" \
+        'status did not name the limits firmware reverted'
+    assert_contains "(read back now). Reapply with 'sudo legion-powerctl apply'." "$text" \
+        'status did not say how to put the limits back'
+    json="$(run_cli status --json)"
+    assert_contains '"live_limits":{"state":"reverted","source":"live","checked_at":null,"detail":"STAPM wanted 70, reads 54' \
+        "$json" 'status --json did not report the revert'
+    assert_file_contains 'STATE=reverted' "$STATE/live-limits.env" 'the revert was not recorded'
+    assert_file_contains 'DETAIL=STAPM wanted 70, reads 54' "$STATE/live-limits.env" \
+        'the recorded revert lost its detail'
+
+    sed -i 's/^VERIFIED=.*/VERIFIED=partial/' "$STATE/last-apply.env"
+    assert_contains '"state":"reverted"' "$(run_cli status --json)" \
+        'a partly confirmed apply that drifted was not called reverted'
+}
+
+case_a_mismatch_after_an_unconfirmed_apply_is_not_called_a_revert() {
+    printf '%s\n' "$FIRMWARE_LIMITS" > "$RYZENADJ_STATE"
+    local verified text json
+    for verified in unknown no; do
+        sed -i "s/^VERIFIED=.*/VERIFIED=$verified/" "$STATE/last-apply.env"
+        text="$(run_cli status)"
+        json="$(run_cli status --json)"
+        assert_contains 'Live limits:     NOT in force: STAPM wanted 70, reads 54' "$text" \
+            "a mismatch after VERIFIED=$verified was not reported as not in force"
+        refute_contains 'REVERTED' "$text" "VERIFIED=$verified was called a firmware revert"
+        assert_contains "Reapply with 'sudo legion-powerctl apply'." "$text" 'the reapply advice is missing'
+        assert_contains '"live_limits":{"state":"not_in_force","source":"live"' "$json" \
+            "status --json called VERIFIED=$verified something other than not_in_force"
+    done
+}
+
+case_status_reports_limits_only_partly_read_back() {
+    local -a LEGION_TEST_ENV=(LEGION_FAKE_RYZENADJ_OMIT=tctl-temp)
+    assert_eq '{"state":"partly_read","source":"live","checked_at":null,"detail":"Tctl"}' \
+        "$(live_limits_of "$(run_cli status --json)")" 'a partial readback was not partly_read'
+    assert_contains 'Live limits:     partly read back, the rest match; not read back: Tctl (read back now)' \
+        "$(run_cli status)" 'status did not say which limit it could not read back'
+    assert_file_contains 'STATE=partly_read' "$STATE/live-limits.env" 'the partial readback was not recorded'
+}
+
+case_status_calls_limits_it_cannot_read_unknown() {
+    local -a LEGION_TEST_ENV=(LEGION_FAKE_RYZENADJ_EMPTY_TABLE=1)
+    local json text
+    json="$(run_cli status --json)"
+    assert_contains '"live_limits":{"state":"unreadable","source":"live","checked_at":null,"detail":"' \
+        "$json" 'an unreadable table was not unreadable'
+    assert_contains "returned nothing this version can read" "$json" 'the unreadable table was not explained'
+    text="$(run_cli status)"
+    assert_contains "Live limits:     unknown: '$FAKEBIN/ryzenadj -i' returned nothing this version can read" \
+        "$text" 'status did not say the limits are unknown'
+    refute_contains '(read back now)' "$text" 'an unread table claimed a readback'
+    [[ ! -e "$STATE/live-limits.env" ]] || assert_eq 'absent' 'written' 'an unreadable table was recorded'
+
+    LEGION_TEST_ENV=()
+    json="$(LEGION_TEST_RYZENADJ_BIN="$FAKEBIN/no-such-ryzenadj" run_cli status --json)"
+    assert_eq '{"state":"unreadable","source":"live","checked_at":null,"detail":"ryzenadj not found"}' \
+        "$(live_limits_of "$json")" 'a missing ryzenadj was not reported as unreadable'
+}
+
+case_an_unprivileged_status_reports_only_a_root_record_of_this_apply() {
+    local -a LEGION_TEST_ENV=(LEGION_FAKE_RYZENADJ_NO_INFO=1)
+    local json text applied_at='2026-08-07T09:00:00+03:00' victim="$FAKE_ROOT_DIR/elsewhere"
+    json="$(run_cli status --json)"
+    assert_eq '{"state":"needs_root","source":null,"checked_at":null,"detail":null}' \
+        "$(live_limits_of "$json")" 'a failed unprivileged read was not needs_root'
+    text="$(run_cli status)"
+    assert_contains "Live limits:     not checked: reading the SMU needs root; run 'sudo legion-powerctl status'" \
+        "$text" 'status did not say the check needs root'
+    refute_contains 'in force' "$text" 'an unread SMU was reported in force'
+    [[ ! -e "$STATE/live-limits.env" ]] || assert_eq 'absent' 'written' 'a failed read wrote a record'
+
+    write_live_record balanced-plus "$applied_at" reverted 'STAPM wanted 70, reads 54'
+    assert_eq '{"state":"reverted","source":"record","checked_at":"2026-08-07T10:00:00+03:00","detail":"STAPM wanted 70, reads 54"}' \
+        "$(live_limits_of "$(run_cli status --json)")" 'the root record of this apply was not reported'
+    assert_contains 'Live limits:     REVERTED by firmware: STAPM wanted 70, reads 54 (last checked 2026-08-07T10:00:00+03:00). Reapply' \
+        "$(run_cli status)" 'status did not say when the root check ran'
+    write_live_record balanced-plus "$applied_at" in_force ''
+    assert_eq '{"state":"in_force","source":"record","checked_at":"2026-08-07T10:00:00+03:00","detail":null}' \
+        "$(live_limits_of "$(run_cli status --json)")" 'an empty recorded detail was not null'
+
+    local stale
+    local -a fields
+    for stale in "balanced-plus 2026-08-07T08:00:00+03:00 reverted" "quiet $applied_at reverted" \
+                 "balanced-plus $applied_at bogus" "balanced-plus $applied_at needs_root"; do
+        read -r -a fields <<<"$stale"
+        write_live_record "${fields[@]}" 'STAPM wanted 70, reads 54'
+        assert_contains '"live_limits":{"state":"needs_root","source":null' "$(run_cli status --json)" \
+            "a record that does not belong to this apply was honoured: $stale"
+    done
+    write_live_record balanced-plus '' reverted 'x'
+    sed -i 's/^APPLIED_AT=.*/APPLIED_AT=/' "$STATE/last-apply.env"
+    assert_contains '"state":"needs_root"' "$(run_cli status --json)" \
+        'a record matched an apply with no APPLIED_AT'
+    sed -i "s/^APPLIED_AT=.*/APPLIED_AT=$applied_at/" "$STATE/last-apply.env"
+
+    write_live_record balanced-plus "$applied_at" reverted 'STAPM wanted 70, reads 54'
+    mv "$STATE/live-limits.env" "$victim"
+    ln -s "$victim" "$STATE/live-limits.env"
+    assert_contains '"state":"needs_root"' "$(run_cli status --json)" 'a symlinked record was read'
+}
+
+case_status_has_no_live_line_without_a_successful_apply_record() {
+    local text json
+    sed -i 's/^RESULT=.*/RESULT=partial/' "$STATE/last-apply.env"
+    json="$(run_cli status --json)"
+    text="$(run_cli status)"
+    assert_eq 'null' "$(live_limits_of "$json")" 'a failed apply was compared with the SMU'
+    refute_contains 'Live limits:' "$text" 'a failed apply got a live limits line'
+
+    sed -i -e 's/^RESULT=.*/RESULT=ok/' -e 's/^TEMP_C=.*/TEMP_C=72.5/' "$STATE/last-apply.env"
+    assert_eq 'null' "$(live_limits_of "$(run_cli status --json)")" \
+        'a record with a limit that is not an integer was compared'
+
+    rm -f "$STATE/last-apply.env"
+    assert_eq 'null' "$(live_limits_of "$(run_cli status --json)")" 'no apply record still gave live limits'
+    refute_contains 'Live limits:' "$(run_cli status)" 'no apply record still gave a live limits line'
+    [[ ! -e "$STATE/live-limits.env" ]] || assert_eq 'absent' 'written' 'a record was written with nothing to check'
+}
+
+case_a_hostile_live_record_detail_stays_one_line_of_json() {
+    local -a LEGION_TEST_ENV=(LEGION_FAKE_RYZENADJ_NO_INFO=1)
+    local json hostile=$'say "hi" \\ back\x01\x1b[31m\tred'
+    write_live_record balanced-plus 2026-08-07T09:00:00+03:00 reverted "$hostile"
+    json="$(run_cli status --json)"
+    assert_eq '1' "$(printf '%s\n' "$json" | wc -l)" 'a hostile detail split the JSON document'
+    python3 -c '
+import json, sys
+live = json.loads(sys.argv[1])["live_limits"]
+assert live["state"] == "reverted" and live["source"] == "record", live
+assert live["detail"] == "say \"hi\" \\ back[31mred", repr(live["detail"])
+' "$json" || assert_eq 'valid JSON with a clean detail' 'something else' 'the hostile detail broke status --json'
+    refute_contains $'\033' "$(run_cli status)" 'status printed a control sequence from the record'
+}
+
+case_status_writes_the_live_record_only_into_an_existing_state_dir_and_never_through_a_symlink() {
+    local victim="$FAKE_ROOT_DIR/victim" out rc=0
+    printf 'victim\n' > "$victim"
+    ln -s "$victim" "$STATE/live-limits.env"
+    out="$(run_cli status 2>&1)" || rc=$?
+    assert_eq '0' "$rc" 'a symlinked record failed the status'
+    assert_eq 'victim' "$(<"$victim")" 'the record was written through a symlink'
+    refute_contains 'Refusing' "$out" 'a refused record write reached the output'
+    assert_contains 'Live limits:     in force (read back now)' "$out" 'a refused record write changed the report'
+    assert_eq '' "$(find "$STATE" -name '.*' -type f)" 'a temporary record was left behind'
+
+    local -a LEGION_TEST_ENV=(LEGION_POWERCTL_STATE_DIR="$FAKE_ROOT_DIR/no-state/legion-powerctl")
+    rc=0
+    out="$(run_cli status 2>&1)" || rc=$?
+    assert_eq '0' "$rc" 'status failed without a state directory'
+    [[ ! -e "$FAKE_ROOT_DIR/no-state" ]] || assert_eq 'absent' 'created' 'status created the state directory'
+}
+
+run_case case_status_reads_back_limits_that_are_in_force_and_records_it \
+    'status reads back limits that are in force and records the check'
+run_case case_status_says_when_firmware_reverted_the_limits \
+    'status says when firmware reverted the limits, and still exits 0'
+run_case case_a_mismatch_after_an_unconfirmed_apply_is_not_called_a_revert \
+    'a mismatch after an unconfirmed apply is not in force, never a revert'
+run_case case_status_reports_limits_only_partly_read_back \
+    'status reports limits that were only partly read back'
+run_case case_status_calls_limits_it_cannot_read_unknown \
+    'status calls limits it cannot read unknown and records nothing'
+run_case case_an_unprivileged_status_reports_only_a_root_record_of_this_apply \
+    'an unprivileged status reports only a root record of the current apply'
+run_case case_status_has_no_live_line_without_a_successful_apply_record \
+    'status has no live limits without a successful apply record'
+run_case case_a_hostile_live_record_detail_stays_one_line_of_json \
+    'a hostile live record detail stays one line of valid JSON'
+run_case case_status_writes_the_live_record_only_into_an_existing_state_dir_and_never_through_a_symlink \
+    'status never creates the state directory or writes the live record through a symlink'
+
 registered="$CASE_NUMBER"
 defined="$(declare -F | sed -n 's/^declare -f \(case_.*\)$/\1/p' | wc -l)"
 assert_eq "$defined" "$registered" 'a case_* function was defined but never registered'

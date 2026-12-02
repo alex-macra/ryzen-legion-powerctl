@@ -147,6 +147,7 @@ class MachineHeader(QFrame):
         self.when_label.setText(state.when())
         mark, severity = state.mark()
         self.mark_label.setText(mark)
+        self.mark_label.setToolTip(state.mark_detail())
         self._mark_severity = severity
         self.envelope_label.set_state(state, severity)
         self.running_label.setAccessibleName(state.announcement(mark))

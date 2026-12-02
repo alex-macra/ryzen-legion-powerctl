@@ -61,6 +61,9 @@ readonly -a LAST_APPLY_KEYS=(
     PROFILE RESULT VERIFIED BOOST_APPLIED "${PROFILE_KEYS[@]}" APPLIED_AT
 )
 
+readonly -a LIVE_LIMITS_KEYS=(PROFILE APPLIED_AT STATE DETAIL CHECKED_AT)
+readonly -a LIVE_RECORD_STATES=(in_force reverted not_in_force partly_read)
+
 declare -rA PROFILE_KEY_UNSET=(
     [STAPM_W]="" [SLOW_W]="" [FAST_W]="" [TEMP_C]=""
     [POWER_PROFILE]=unchanged [MIN_FREQ_MHZ]=unchanged [MAX_FREQ_MHZ]=unchanged
@@ -1653,6 +1656,7 @@ collect_status() {
         [[ -n "$STATUS_SERVICE_ENABLED" ]] || STATUS_SERVICE_ENABLED="disabled"
         [[ -n "$STATUS_SERVICE_ACTIVE" ]] || STATUS_SERVICE_ACTIVE="inactive"
     fi
+    collect_live_limits
 }
 
 show_frequency_summary() {
@@ -1712,9 +1716,10 @@ profile_json() {
         "$(json_escape "$MAX_FREQ_MHZ")" "$(json_escape "$BOOST")" "$(json_escape "$EPP")"
 }
 
-last_apply_records() {
+state_records() {
     local LC_ALL=C
-    local state_file="$STATE_DIR/last-apply.env"
+    local state_file="$1"
+    shift
     regular_file "$state_file" && [[ -r "$state_file" ]] || return 1
     local raw line key value
     while IFS= read -r raw || [[ -n "$raw" ]]; do
@@ -1722,9 +1727,120 @@ last_apply_records() {
         [[ -z "$line" || "$line" == \#* || "$line" != *=* ]] && continue
         key="$(trim "${line%%=*}")"
         value="$(trim "${line#*=}")"
-        in_list "$key" "${LAST_APPLY_KEYS[@]}" || continue
+        in_list "$key" "$@" || continue
         printf '%s=%s\n' "$key" "${value//[[:cntrl:]]/}"
     done < "$state_file"
+}
+
+last_apply_records() {
+    state_records "$STATE_DIR/last-apply.env" "${LAST_APPLY_KEYS[@]}"
+}
+
+# Whether the SMU still holds what the last apply wrote. Firmware can overwrite the limits
+# after an apply, and only root can read them back, so a root read is kept in a record
+# that an unprivileged status (the GUI) reports while it belongs to the current apply.
+collect_live_limits() {
+    LIVE_STATE="" LIVE_SOURCE="" LIVE_CHECKED_AT="" LIVE_DETAIL=""
+    local records record detail rc=0
+    local STAPM_W SLOW_W FAST_W TEMP_C
+    local -A applied=()
+    records="$(last_apply_records)" || return 0
+    while IFS= read -r record; do
+        [[ -z "$record" ]] || applied[${record%%=*}]="${record#*=}"
+    done <<<"$records"
+    [[ "${applied[RESULT]:-}" == ok ]] || return 0
+    STAPM_W="${applied[STAPM_W]:-}" SLOW_W="${applied[SLOW_W]:-}"
+    FAST_W="${applied[FAST_W]:-}" TEMP_C="${applied[TEMP_C]:-}"
+    is_uint "$STAPM_W" && is_uint "$SLOW_W" && is_uint "$FAST_W" && is_uint "$TEMP_C" || return 0
+
+    LIVE_SOURCE=live
+    if [[ -z "$STATUS_RYZENADJ" || ! -x "$STATUS_RYZENADJ" ]]; then
+        LIVE_STATE=unreadable
+        LIVE_DETAIL="ryzenadj not found"
+        return 0
+    fi
+    detail="$(verify_ryzenadj_limits "$STATUS_RYZENADJ")" || rc=$?
+    case "$rc" in
+        0) LIVE_STATE=in_force ;;
+        1)
+            LIVE_STATE=not_in_force
+            case "${applied[VERIFIED]:-}" in yes|partial) LIVE_STATE=reverted ;; esac
+            LIVE_DETAIL="$detail"
+            ;;
+        4) LIVE_STATE=partly_read LIVE_DETAIL="$detail" ;;
+        2) LIVE_STATE=unreadable LIVE_DETAIL="'$STATUS_RYZENADJ -i' returned nothing this version can read" ;;
+        *)
+            if (( EUID == 0 )); then
+                LIVE_STATE=unreadable LIVE_DETAIL="'$STATUS_RYZENADJ -i' failed"
+            elif ! read_live_limits_record "${applied[PROFILE]:-}" "${applied[APPLIED_AT]:-}"; then
+                LIVE_STATE=needs_root LIVE_SOURCE=""
+            fi
+            return 0
+            ;;
+    esac
+    case "$rc" in
+        0|1|4) write_live_limits_record "${applied[PROFILE]:-}" "${applied[APPLIED_AT]:-}" ;;
+    esac
+}
+
+read_live_limits_record() {
+    local profile="$1" applied_at="$2" records record
+    local -A checked=()
+    [[ -n "$applied_at" ]] || return 1
+    records="$(state_records "$STATE_DIR/live-limits.env" "${LIVE_LIMITS_KEYS[@]}")" || return 1
+    while IFS= read -r record; do
+        [[ -z "$record" ]] || checked[${record%%=*}]="${record#*=}"
+    done <<<"$records"
+    [[ "${checked[PROFILE]:-}" == "$profile" && "${checked[APPLIED_AT]:-}" == "$applied_at" ]] || return 1
+    in_list "${checked[STATE]:-}" "${LIVE_RECORD_STATES[@]}" || return 1
+    LIVE_STATE="${checked[STATE]}"
+    LIVE_SOURCE=record
+    LIVE_DETAIL="${checked[DETAIL]:-}"
+    LIVE_CHECKED_AT="${checked[CHECKED_AT]:-}"
+}
+
+write_live_limits_record() {
+    local LC_ALL=C
+    (( EUID == 0 )) || [[ "$TESTING" == 1 ]] || return 0
+    [[ -d "$STATE_DIR" ]] || return 0
+    local content
+    content="$(
+        printf 'PROFILE=%s\n' "${1//[[:cntrl:]]/}"
+        printf 'APPLIED_AT=%s\n' "${2//[[:cntrl:]]/}"
+        printf 'STATE=%s\n' "$LIVE_STATE"
+        printf 'DETAIL=%s\n' "${LIVE_DETAIL//[[:cntrl:]]/}"
+        printf 'CHECKED_AT=%s' "$(date --iso-8601=seconds 2>/dev/null || date)"
+    )"$'\n'
+    atomic_write 0644 "$STATE_DIR/live-limits.env" "$content" 2>/dev/null || true
+}
+
+live_limits_json() {
+    if [[ -z "$LIVE_STATE" ]]; then
+        printf 'null'
+        return 0
+    fi
+    printf '{"state":"%s","source":%s,"checked_at":%s,"detail":%s}' \
+        "$(json_escape "$LIVE_STATE")" "$(json_string_or_null "$LIVE_SOURCE")" \
+        "$(json_string_or_null "$LIVE_CHECKED_AT")" "$(json_string_or_null "$LIVE_DETAIL")"
+}
+
+live_limits_text() {
+    local body suffix="" tail=""
+    local reapply=". Reapply with 'sudo legion-powerctl apply'."
+    case "$LIVE_STATE" in
+        in_force) body="in force" ;;
+        reverted) body="REVERTED by firmware${LIVE_DETAIL:+: $LIVE_DETAIL}" tail="$reapply" ;;
+        not_in_force) body="NOT in force${LIVE_DETAIL:+: $LIVE_DETAIL}" tail="$reapply" ;;
+        partly_read) body="partly read back, the rest match; not read back: $LIVE_DETAIL" ;;
+        unreadable) body="unknown: $LIVE_DETAIL" ;;
+        needs_root) body="not checked: reading the SMU needs root; run 'sudo legion-powerctl status'" ;;
+        *) return 1 ;;
+    esac
+    case "$LIVE_SOURCE:$LIVE_STATE" in
+        live:in_force|live:reverted|live:not_in_force|live:partly_read) suffix=" (read back now)" ;;
+        record:*) suffix=" (last checked ${LIVE_CHECKED_AT:-at an unknown time})" ;;
+    esac
+    printf '%s%s%s' "$body" "$suffix" "$tail"
 }
 
 last_apply_json() {
@@ -1761,6 +1877,7 @@ cmd_status_json() {
         printf ',"service":null'
     fi
     printf ',"last_apply":%s' "$(last_apply_json)"
+    printf ',"live_limits":%s' "$(live_limits_json)"
 
     printf ',"profiles":['
     local files=("$PROFILES_DIR"/*.conf) file name active first=1
@@ -1834,6 +1951,7 @@ cmd_status() {
     else
         printf '\nLast successful apply: no runtime record (normal immediately after reboot if the service has not run).\n'
     fi
+    [[ -z "$LIVE_STATE" ]] || printf '\nLive limits:     %s\n' "$(live_limits_text)"
 
     printf '\nConfigured profile:\n'
     if try_load_profile "$ACTIVE_PROFILE"; then

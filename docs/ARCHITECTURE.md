@@ -7,6 +7,7 @@
 - `/etc/legion-powerctl/profiles.d/*.conf`: user-editable profiles
 - `/usr/lib/systemd/system/legion-powerctl.service`: one-shot boot application
 - `/run/legion-powerctl/last-apply.env`: volatile record of the most recent successful application
+- `/run/legion-powerctl/live-limits.env`: what the last root `status` read back from the SMU for that apply - in force, reverted, not in force or partly read - so an unprivileged `status`, and so the GUI, can report it while it belongs to the current apply; written only into an existing state directory
 - `/run/legion-powerctl/power-v2.lock`: the power-operation lock, mode 0600 and never unlinked; an older version's `power.lock` is ignored
 - `/run/legion-powerctl/smu-written`: the boot ID, written before an apply's first power write; a baseline capture is refused while it names the current boot
 - `/var/lib/legion-powerctl/stock-limits.env`: the firmware's own SMU limits, captured once before the first apply overwrote them, and only when all four read back as numbers

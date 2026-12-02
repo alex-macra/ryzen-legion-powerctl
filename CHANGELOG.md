@@ -299,6 +299,18 @@ project uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `status` reads the SMU limits back and compares them with the last apply, so a limit
+  that firmware overwrote after an apply no longer shows as confirmed. The text output
+  gains a `Live limits:` line and `status --json` a `live_limits` object (`in_force`,
+  `reverted`, `not_in_force`, `partly_read`, `unreadable` or `needs_root`; schema 1,
+  additive). Reading the SMU needs root, so a root `status` records its result in
+  `/run/legion-powerctl/live-limits.env`, and an unprivileged `status` and the GUI report
+  that record while it belongs to the current apply. The GUI shows `reverted by firmware`
+  or `limits not in force` as a failed badge with the drift in its tooltip and spoken line.
+  `status` still exits 0, and `doctor` and `status --waybar` are unchanged.
+- `docs/FIRMWARE-EVENTS.md`, a protocol for finding out on the Legion which events -
+  suspend and resume, AC changes, Fn+Q and desktop power-mode changes - revert the limits,
+  with an empty results table to fill on the machine.
 - `repair balanced-plus` and the GUI's **Repair balanced-plus** action back up
   the installed settings and recover the shipped 70/75/85 W at 72 C with stock
   frequencies and boost on. With lockdown off, recovery can remove an incomplete optional

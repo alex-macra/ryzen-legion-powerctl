@@ -49,6 +49,12 @@ recent apply record, including partial failures. With --json, print a single-lin
 machine-readable document carrying a schema_version field (currently 1) plus
 every profile; the GUI and widgets consume this. With --waybar, print the JSON
 object a Waybar custom module expects (text, alt, class, tooltip).
+After a successful apply, status also reads the limits back from the SMU and
+prints a Live limits line (live_limits in JSON): in force, REVERTED by firmware
+when a confirmed apply no longer holds, NOT in force when an unconfirmed one does
+not, partly read, or unknown. Reading the SMU needs root; an unprivileged status
+repeats the last root check of the same apply, or says it was not checked. A
+revert is reported, not an error: the exit status stays 0.
 .TP
 .B doctor
 Run compatibility and installation checks, including RyzenAdj version,
@@ -119,6 +125,11 @@ One-shot boot service.
 Volatile record of the last apply operation, whether it completed, and whether its
 limits read back: VERIFIED=yes, partial, no or unknown.
 .TP
+.I /run/legion-powerctl/live-limits.env
+What the last root status read back from the SMU for the current apply record.
+An unprivileged status, and so the GUI, reports it only while its PROFILE and
+APPLIED_AT match last-apply.env.
+.TP
 .I /run/legion-powerctl/smu-written
 The boot ID of a boot in which an apply or repair started to write SMU limits.
 .TP
@@ -167,7 +178,8 @@ trademark of Lenovo. Fire Range and other HX-series CPUs require RyzenAdj
 RyzenAdj state is volatile. Boot persistence means reapplying the selected
 profile once during startup; it does not mean writing permanent firmware
 settings. Firmware profile changes and suspend/resume may overwrite limits on
-some laptops.
+some laptops; sudo legion-powerctl status shows whether they did, and
+docs/FIRMWARE-EVENTS.md is the protocol for finding out which events do.
 .PP
 On newer Ryzen families, RyzenAdj may successfully apply settings even when
 its information or power-metric table is unavailable.

@@ -37,7 +37,7 @@ sudo legion-powerctl baseline --capture             # record the firmware's own 
 legion-powerbench doctor                            # what telemetry this machine offers
 ```
 
-`status --json` is schema-versioned machine-readable state and `status --waybar` emits what a Waybar custom module expects.
+`status` also reads the limits back and says when firmware has reverted them since the apply (run it with `sudo`; reading the SMU needs root). `status --json` is schema-versioned machine-readable state and `status --waybar` emits what a Waybar custom module expects.
 
 ## What it controls
 
@@ -114,6 +114,7 @@ The profiles were developed on one Lenovo Legion Pro 7 with a Ryzen 9 9955HX3D, 
 | [Profiles](docs/PROFILES.md) | Every profile field and what it accepts |
 | [Tuning](docs/TUNING.md) | How to find which limit is binding, and measure a change instead of guessing at it |
 | [Troubleshooting](docs/TROUBLESHOOTING.md) | Keyed by the error you actually see, starting with recovery |
+| [Firmware events](docs/FIRMWARE-EVENTS.md) | The protocol for finding out which events (suspend, AC, Fn+Q) revert the limits, and the table its results go in |
 | [Architecture](docs/ARCHITECTURE.md) | How the CLI, the GUI and the boot service fit together |
 | [Interface](docs/UI.md) | Why Qt Widgets, how the window is laid out, and the accessibility account |
 | [Comparison](docs/COMPARISON.md) | How this differs from LenovoLegionLinux, CoreCtrl, TLP and others |

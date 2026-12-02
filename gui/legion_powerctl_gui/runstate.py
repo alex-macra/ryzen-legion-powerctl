@@ -10,6 +10,13 @@ from . import model
 
 ASCII_DIGITS = re.compile(r"[0-9]+")
 
+LIVE_STATES = ("in_force", "reverted", "not_in_force", "partly_read", "unreadable", "needs_root")
+LIVE_MARKS = {
+    "reverted": ("reverted by firmware", "FAIL"),
+    "not_in_force": ("limits not in force", "FAIL"),
+    "in_force": ("confirmed", "OK"),
+}
+
 LIMITS = (
     ("Sustained", "stapm_w", "W"),
     ("Slow PPT", "slow_w", "W"),
@@ -28,6 +35,9 @@ class RunState:
     result: str = ""
     verified: str = ""
     applied_at: str = ""
+    live: str = ""
+    live_detail: str = ""
+    live_checked_at: str = ""
 
     @property
     def applied(self) -> bool:
@@ -60,6 +70,8 @@ class RunState:
             return ("", "NEUTRAL")
         if self.partial:
             return ("limits did not take", "FAIL")
+        if self.live in LIVE_MARKS:
+            return LIVE_MARKS[self.live]
         if self.verified == "yes":
             return ("confirmed", "OK")
         if self.verified == "no":
@@ -68,11 +80,19 @@ class RunState:
             return ("partly confirmed", "WARN")
         return ("unverified", "WARN")
 
+    def mark_detail(self) -> str:
+        if self.live not in ("reverted", "not_in_force", "partly_read") or not self.live_detail:
+            return ""
+        checked = f" (last checked {self.live_checked_at})" if self.live_checked_at else ""
+        return f"{self.live_detail}{checked}"
+
     def announcement(self, mark: str) -> str:
         if not self.applied:
             return "Running now: firmware defaults, nothing applied since this boot"
         detail = self.summary()
         tail = f", {mark}" if mark else ""
+        why = self.mark_detail()
+        tail += f": {why}" if why else ""
         return f"Running now: {self.headline()}{', ' + detail if detail else ''}{tail}"
 
     def when(self, now: datetime | None = None) -> str:
@@ -96,6 +116,10 @@ def run_state(status: model.Status) -> RunState:
         verified=str(record.get("verified", "")),
         applied_at=str(record.get("applied_at", "")),
     )
+    live = status.live_limits or {}
+    state.live = live.get("state") if live.get("state") in LIVE_STATES else ""
+    state.live_detail = str(live.get("detail") or "")
+    state.live_checked_at = str(live.get("checked_at") or "")
     for _label, key, _unit in LIMITS:
         raw = str(record.get(key))
         setattr(state, key, int(raw) if ASCII_DIGITS.fullmatch(raw) else None)

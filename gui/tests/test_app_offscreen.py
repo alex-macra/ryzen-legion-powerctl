@@ -2766,6 +2766,7 @@ class VariantFixtureTest(OffscreenGuiTest):
 
     def setUp(self):
         document = json.loads(STATUS_FIXTURE.read_text())
+        document["live_limits"] = None
         self.mutate(document)
         self.fixture = tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False)
         json.dump(document, self.fixture)
@@ -2966,6 +2967,52 @@ class LimitsDidNotTakeVariantTest(VariantFixtureTest):
                 self.assertEqual([card.aside for card in editor.cards], ["", "", ""])
                 self.assertEqual(editor.title_aside.text(), words, "the row and the title disagree")
                 self.assertEqual(self.deltas(editor), ["", "", "", ""])
+
+
+class RevertedByFirmwareVariantTest(VariantFixtureTest):
+    DETAIL = "STAPM wanted 70, reads 54.000; Tctl wanted 72, reads 95.000"
+    CHECKED = "2026-08-07T10:00:00+03:00"
+
+    def mutate(self, document):
+        document["live_limits"] = {
+            "state": "reverted", "source": "record", "checked_at": self.CHECKED, "detail": self.DETAIL,
+        }
+
+    def test_a_firmware_revert_is_a_failed_badge_that_says_what_changed(self):
+        header = self.window.header
+        self.window.resize(960, 620)
+        self.window.show()
+        self.app.processEvents()
+        detail = f"{self.DETAIL} (last checked {self.CHECKED})"
+        self.assertEqual(header.mark_label.text(), "reverted by firmware")
+        self.assertEqual(header.envelope_label.severity, "FAIL")
+        self.assertEqual(header.mark_label.toolTip(), detail)
+        spoken = self.accessible_name(header.running_label)
+        self.assertIn("reverted by firmware", spoken)
+        self.assertIn(detail, spoken, "the drift reaches the eye only through a tooltip")
+        _ink, fail, _muted, cap = self.readout_inks(header.envelope_label)
+        figures = self.colours_in_rows(header.envelope_label.grab().toImage(), 0, cap)
+        self.assertIn(fail, figures, "reverted limits are not painted in the FAIL ink")
+
+    def test_reverted_limits_are_not_marked_as_running_in_the_editor(self):
+        editor = self.window.editor
+        self.window.sidebar.select_by_name("balanced-plus")
+        self.settle(3)
+        self.assertEqual(editor.power_envelope.bar.reference, ())
+        self.assertEqual(editor.thermal_envelope.bar.reference, ())
+        self.assertEqual([card.aside for card in editor.cards], ["", "", ""])
+        self.assertEqual(self.deltas(editor), ["", "", "", ""])
+
+    def test_limits_back_in_force_clear_the_badge_and_its_tooltip(self):
+        import dataclasses
+
+        header = self.window.header
+        status = self.window.status
+        header.show_status(dataclasses.replace(status, live_limits={
+            "state": "in_force", "source": "live", "checked_at": None, "detail": None,
+        }))
+        self.assertEqual(header.mark_label.text(), "confirmed")
+        self.assertEqual(header.mark_label.toolTip(), "")
 
 
 class UnverifiedVariantTest(VariantFixtureTest):

@@ -58,7 +58,11 @@ The running cell is the window's readout, and the one loud thing in it. Its top 
 the apply record - the `confirmed`, `partly confirmed`, `unverified` or `limits did not take` badge and when it
 happened - and under it the running profile's name, at the size of the editor's title,
 sits beside the four limits it is running: sustained, slow PPT, fast PPT and the ceiling,
-each a large tabular figure over a small caps caption. When the readback disagreed the
+each a large tabular figure over a small caps caption. The badge reads `reverted by
+firmware` or `limits not in force` instead when a later readback found the SMU no longer
+holding the apply, with what changed in its tooltip and in the spoken line. The GUI never
+reads the SMU itself, because that needs root, so it learns of those two only from the
+record a root `status` leaves in `/run`, and only once one has run. When the readback disagreed the
 figures turn the FAIL colour, because what they show is what was asked for and not what the
 machine holds; before anything has been applied the cell says so in one quiet sentence
 instead. The figures are painted (`strip_widgets.Readout`) on a `QLabel` that keeps the
@@ -83,8 +87,8 @@ the words its row already speaks. The ticks and the card asides are painted, bec
 already speaks the running limits; the title's aside is the one text node, beside the title and
 shown only while it says something. None of it adds height: the asides sit in bands that were
 empty and the ticks in the bar's own margin. Ticks and card asides are both hidden while the
-apply record is in doubt - when the limits did not take, or took only in part, the record holds
-what was asked for rather than what the machine holds - though the title still says `running
+apply record is in doubt - when the limits did not take, took only in part, or were reverted
+by firmware since, the record holds what was asked for rather than what the machine holds - though the title still says `running
 now`, as the row does. A running ceiling above a capped thermal scale is named on its card but
 has no tick.
 

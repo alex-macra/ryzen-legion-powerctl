@@ -10,11 +10,17 @@ from legion_powerctl_gui import model, runstate
 FIXTURE = Path(__file__).parent / "fixtures" / "status.json"
 
 
-def status_with(last_apply, active="balanced-plus"):
+def status_with(last_apply, active="balanced-plus", live=None):
     document = json.loads(FIXTURE.read_text(encoding="utf-8"))
     document["last_apply"] = last_apply
     document["active_profile"] = active
+    document["live_limits"] = live
     return model.parse_status(json.dumps(document))
+
+
+CONFIRMED = {"profile": "quiet", "result": "ok", "verified": "yes",
+             "stapm_w": "45", "slow_w": "50", "fast_w": "60", "temp_c": "78"}
+DRIFT = "STAPM wanted 45, reads 54.000; Tctl wanted 78, reads 95.000"
 
 
 class RunStateTest(unittest.TestCase):
@@ -116,6 +122,94 @@ class RunStateTest(unittest.TestCase):
     def test_an_unparseable_timestamp_is_shown_rather_than_dropped(self):
         state = runstate.RunState(profile="quiet", applied_at="whenever")
         self.assertEqual(state.when(), "applied whenever")
+
+
+class LiveLimitsTest(unittest.TestCase):
+    def live(self, state, detail=None, source="live", checked_at=None, record=CONFIRMED):
+        return runstate.run_state(status_with(record, live={
+            "state": state, "source": source, "checked_at": checked_at, "detail": detail,
+        }))
+
+    def test_the_fixture_reads_its_limits_back_in_force(self):
+        state = runstate.run_state(model.parse_status(FIXTURE.read_text(encoding="utf-8")))
+        self.assertEqual(state.live, "in_force")
+        self.assertEqual(state.mark(), ("confirmed", "OK"))
+        self.assertEqual(state.mark_detail(), "")
+
+    def test_each_live_state_gives_its_mark_and_severity(self):
+        unverified = dict(CONFIRMED, verified="unknown")
+        for live, record, expected in (
+            ("reverted", CONFIRMED, ("reverted by firmware", "FAIL")),
+            ("not_in_force", unverified, ("limits not in force", "FAIL")),
+            ("in_force", unverified, ("confirmed", "OK")),
+            ("partly_read", CONFIRMED, ("confirmed", "OK")),
+            ("partly_read", unverified, ("unverified", "WARN")),
+            ("unreadable", CONFIRMED, ("confirmed", "OK")),
+            ("needs_root", dict(CONFIRMED, verified="no"), ("limits did not take", "FAIL")),
+        ):
+            with self.subTest(live=live, verified=record["verified"]):
+                self.assertEqual(self.live(live, DRIFT, record=record).mark(), expected)
+
+    def test_nothing_applied_and_a_partial_apply_outrank_the_live_state(self):
+        self.assertEqual(self.live("reverted", DRIFT, record=None).mark(), ("", "NEUTRAL"))
+        partial = dict(CONFIRMED, result="partial")
+        self.assertEqual(
+            self.live("in_force", record=partial).mark(), ("limits did not take", "FAIL")
+        )
+
+    def test_an_unknown_live_state_is_ignored(self):
+        for unknown in ("REVERTED", "bogus", "", None, 7, ["reverted"]):
+            with self.subTest(state=unknown):
+                state = self.live(unknown, DRIFT, record=dict(CONFIRMED, verified="unknown"))
+                self.assertEqual(state.live, "")
+                self.assertEqual(state.mark(), ("unverified", "WARN"))
+                self.assertEqual(state.mark_detail(), "")
+
+    def test_a_live_limits_value_that_is_not_an_object_is_dropped(self):
+        for value in ("reverted", ["reverted"], 1):
+            with self.subTest(value=value):
+                document = json.loads(FIXTURE.read_text(encoding="utf-8"))
+                document["live_limits"] = value
+                self.assertIsNone(model.parse_status(json.dumps(document)).live_limits)
+
+    def test_the_detail_says_what_drifted_and_when_a_root_check_saw_it(self):
+        self.assertEqual(self.live("reverted", DRIFT).mark_detail(), DRIFT)
+        self.assertEqual(
+            self.live("not_in_force", DRIFT, "record", "2026-08-07T10:00:00+03:00").mark_detail(),
+            f"{DRIFT} (last checked 2026-08-07T10:00:00+03:00)",
+        )
+        self.assertEqual(self.live("partly_read", "Tctl").mark_detail(), "Tctl")
+        for quiet in ("in_force", "unreadable", "needs_root"):
+            with self.subTest(state=quiet):
+                self.assertEqual(self.live(quiet, "ryzenadj not found").mark_detail(), "")
+        self.assertEqual(self.live("reverted", None).mark_detail(), "")
+
+    def test_the_spoken_running_line_carries_the_drift(self):
+        state = self.live("reverted", DRIFT, "record", "2026-08-07T10:00:00+03:00")
+        self.assertEqual(
+            state.announcement(state.mark()[0]),
+            "Running now: quiet, 45/50/60 W, 78 C cap, reverted by firmware: "
+            f"{DRIFT} (last checked 2026-08-07T10:00:00+03:00)",
+        )
+        confirmed = self.live("in_force")
+        self.assertEqual(
+            confirmed.announcement(confirmed.mark()[0]),
+            "Running now: quiet, 45/50/60 W, 78 C cap, confirmed",
+        )
+
+    def test_the_limits_are_still_the_applied_ones_while_reverted(self):
+        state = self.live("reverted", DRIFT)
+        self.assertEqual(state.limits(), [45, 50, 60, 78])
+        self.assertEqual(state.summary(), "45/50/60 W, 78 C cap")
+
+    def test_a_status_built_without_live_limits_still_works(self):
+        status = model.Status(
+            version="0.3.0", active_profile="quiet", power_profile=None, cpu_driver=None,
+            cpu_epp=None, ryzenadj=None, service_enabled=None, service_active=None,
+            last_apply=CONFIRMED,
+        )
+        self.assertIsNone(status.live_limits)
+        self.assertEqual(runstate.run_state(status).mark(), ("confirmed", "OK"))
 
 
 class RaisingDeltasTest(unittest.TestCase):

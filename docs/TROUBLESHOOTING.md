@@ -142,11 +142,20 @@ Some firmware actions reinitialize the SMU and overwrite userspace limits. This 
 sudo legion-powerctl apply
 ```
 
-To find out whether that has happened, run `sudo legion-powerctl doctor` and read the
-`Limits` line. It reads the limits back out of the SMU and compares them to the active
-profile, so it distinguishes "applied and still in force" from "applied, then
-overwritten". The check needs root; an unprivileged `doctor`, which is what the GUI
-runs, prints no `Limits` line at all rather than a warning it cannot act on.
+To find out whether that has happened, run `sudo legion-powerctl status` and read the
+`Live limits:` line. It reads the limits back out of the SMU and compares them with the
+last apply, so it tells "applied and still in force" from "applied, then overwritten":
+
+```text
+Live limits:     REVERTED by firmware: STAPM wanted 70, reads 54.000; ... (read back now). Reapply with 'sudo legion-powerctl apply'.
+```
+
+`NOT in force` is the same mismatch after an apply that was never confirmed, so nothing
+shows it took in the first place. The check needs root. An unprivileged `status` says
+`not checked` unless a root `status` has already checked this apply, in which case it
+repeats that result with the time it was taken; that is also how the GUI's badge comes
+to read `reverted by firmware`. [FIRMWARE-EVENTS.md](FIRMWARE-EVENTS.md) is the
+protocol for finding out which events revert the limits on your machine.
 
 ## The CPU still gets hotter than `TEMP_C`
 

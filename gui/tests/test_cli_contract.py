@@ -278,6 +278,37 @@ class CliContractTest(unittest.TestCase):
         status = model.parse_status(self.run_cli("status", "--json").stdout)
         self.assertEqual(next(p for p in status.profiles if p.name == "fresh").description, "")
 
+    def test_a_firmware_revert_reaches_the_gui_as_a_failed_badge(self):
+        state_file = self.env["LEGION_FAKE_RYZENADJ_STATE"]
+        Path(state_file).write_text("stapm=54000\nslow=65000\nfast=65000\ntctl=95\n")
+        proc = self.run_cli("status", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stderr, "")
+        status = model.parse_status(proc.stdout)
+        self.assertEqual(status.live_limits["state"], "reverted")
+        self.assertEqual(status.live_limits["source"], "live")
+        state = runstate.run_state(status)
+        self.assertEqual(state.mark(), ("reverted by firmware", "FAIL"))
+        detail = state.mark_detail()
+        self.assertTrue(detail.startswith("STAPM wanted 70, reads 54"), detail)
+
+        proc = self.run_cli("status", "--json", extra_env={"LEGION_FAKE_RYZENADJ_NO_INFO": "1"})
+        status = model.parse_status(proc.stdout)
+        self.assertEqual(status.live_limits["source"], "record")
+        state = runstate.run_state(status)
+        self.assertEqual(state.mark(), ("reverted by firmware", "FAIL"))
+        self.assertIn("(last checked ", state.mark_detail())
+
+    def test_the_live_states_the_cli_can_report_are_the_ones_the_gui_reads(self):
+        text = CLI.read_text()
+        block = re.search(r"^collect_live_limits\(\) \{\n(.*?)^\}", text, re.M | re.S)
+        self.assertIsNotNone(block, "collect_live_limits is no longer a plain block")
+        assigned = set(re.findall(r"\bLIVE_STATE=([a-z_]+)", block.group(1)))
+        recorded = re.search(r"^readonly -a LIVE_RECORD_STATES=\((.*)\)$", text, re.M)
+        self.assertIsNotNone(recorded, "LIVE_RECORD_STATES is no longer a one-line array")
+        self.assertEqual(assigned | set(recorded.group(1).split()), set(runstate.LIVE_STATES))
+        self.assertLessEqual(set(recorded.group(1).split()), assigned)
+
     def test_an_apply_records_whether_it_could_verify_the_limits(self):
         self.assertEqual(self.run_cli("apply", "quiet").returncode, 0)
         status = model.parse_status(self.run_cli("status", "--json").stdout)
