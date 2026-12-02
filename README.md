@@ -90,7 +90,7 @@ legion-powerbench run --ladder stapm --from 65 --to 105 --step 10 --workload cpu
 legion-powerbench report powerbench-stapm.csv
 ```
 
-It samples unprivileged, changes limits only through `legion-powerctl`, restores the profile that was active when it started, and never writes GPU state. [docs/TUNING.md](docs/TUNING.md) is the protocol: what each signature means, where to stop, and how to report a result.
+It samples unprivileged, changes limits only through `legion-powerctl`, restores the profile that was active when it started, and never writes GPU state. The report also says whether a ladder was GPU-bound: whether the GPU stayed saturated while the CPU limits rose, and what the raise cost in Tctl. [docs/TUNING.md](docs/TUNING.md) is the protocol: what each signature means, where to stop, and how to report a result.
 
 For gaming alongside a VM, [the balanced-plus comparison](docs/TUNING.md#10-balanced-plus-with-a-game-and-a-vm)
 compares the shipped 72 °C ceiling with hotter trials at the same 70/75/85 W

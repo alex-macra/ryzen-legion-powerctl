@@ -83,7 +83,7 @@ you which one it got. `legion-powerbench doctor` prints the whole ladder.
 | System draw, diagnostic only | `/sys/class/power_supply/BAT*/power_now` | Whole-system, not package. Never stored in `pkg_w` or used for CPU limiter or efficiency conclusions |
 | Effective clock | `turbostat` `Bzy_MHz` | `scaling_cur_freq` under `amd-pstate` is a *request*, not what the core ran at. Do not tune against it |
 | Fan | the first `/sys/class/hwmon/hwmon*/fan[0-9]_input` | Absent unless a Legion platform driver is loaded. Treat as optional |
-| GPU | `nvidia-smi --query-gpu=power.draw,enforced.power.limit,temperature.gpu,utilization.gpu`, first GPU only | Read only. legion-powerbench never writes GPU state. `--no-gpu` skips it |
+| GPU | `nvidia-smi --query-gpu=power.draw,enforced.power.limit,temperature.gpu,utilization.gpu,clocks.gr`, first GPU only, one call per sample | Read only. legion-powerbench never writes GPU state. A reading outside 0-400 W, 0-150 C, 0-100% or 0-5000 MHz, or one the driver reports as `[N/A]` or `[Not Supported]`, is left blank, never stored as 0: laptop drivers have reported 749.67 W. `--no-gpu` skips it |
 
 ## 4. The harness
 
@@ -114,7 +114,8 @@ temperature readings produce an inconclusive verdict. The final window must have
 increasing timestamps and no sampling gaps longer than 30 seconds; a few readings
 near the end cannot establish sustained behaviour. Elapsed seconds include actual
 sampling time, and a failed telemetry read still waits out its sampling interval.
-The report keeps the CSV header unchanged. `turbostat` is read from stderr in command mode, including its
+The CSV gained a last column, `gpu_clock_mhz`, after `throughput`; `report` reads files
+with or without it, so a CSV from 0.3.0 still reports. `turbostat` is read from stderr in command mode, including its
 elapsed-time preamble; a missing `PkgWatt` column cannot turn a clock into watts.
 
 Authenticate with `sudo -v` before probing telemetry. Do not grant blanket
@@ -229,9 +230,38 @@ sustained headroom for CPU work, and a 72 C ceiling that contains CPU heat when 
 needs the cooler. If a measurement shows one workload losing to it, save a tuned copy
 under its own name rather than editing the shipped profile.
 
+### GPU verdict
+
+When the file has GPU telemetry, `report` adds a GPU table for the same final 120 seconds
+(mean GPU watts, enforced limit, utilization, temperature and graphics clock per step),
+and it always ends with one `GPU VERDICT` line computed from the file alone. A step counts only when it passes the same coverage rule as
+the CPU verdict (a summary at least 120 seconds in, continuous samples, no row with the
+wrong number of fields) and every sample in its window has GPU power, the enforced limit,
+utilization within bounds and a numeric Tctl; missing package power does not disqualify it. A step
+is *saturated* when the GPU averaged at least `LEGION_POWERBENCH_GPU_BUSY_PCT` percent busy
+(default 95), or drew within `LEGION_POWERBENCH_POWER_PIN_TOL_W` watts (default 3) of its
+enforced limit. The first and last usable steps are then compared:
+
+- No GPU readings at all says so. Fewer than two usable steps, or an enforced GPU limit
+  that differs by more than the tolerance across them (Dynamic Boost can move it), is
+  `inconclusive`.
+- Any usable step that was not saturated is `not GPU-bound`, and names it.
+- With throughput in both steps, a change below `LEGION_POWERBENCH_GAIN_MIN_PCT` percent
+  (default 2) is `GPU-bound`; a larger gain means the CPU raise paid off, so it is
+  `not GPU-bound` although the GPU stayed saturated.
+- Without throughput it is `GPU-bound by telemetry`. Only the built-in stress-ng preset
+  records throughput, so a game run always lands here: the GPU stayed saturated, but the
+  frame-rate effect of the CPU raise is unmeasured. Record FPS as section 10 describes.
+
+A GPU-bound or not-GPU-bound verdict after a saturated ladder names the CPU limits it
+compared and what the raise cost in Tctl. The busy figure in a headroom line is rounded
+down. The GPU verdict never changes the exit status.
+
 ## 8. GPU: what exists, and what this tool does
 
-`legion-powerbench` reads GPU telemetry during measurement and writes no GPU state. A
+GPU limits are profile keys of `legion-powerctl` (see
+[PROFILES.md](PROFILES.md#nvidia-gpu-limits)); `legion-powerbench` only reads the GPU
+during measurement and leaves the running profile's GPU limits in place. A
 ladder runs every scratch step with the GPU exactly as the running profile left it, so
 the GPU is a constant condition across the steps. The boundary for writing is in
 [WHY.md](WHY.md).
@@ -289,6 +319,7 @@ Ambient:        22 C, laptop on a hard surface, AC connected
 | 85/90/100       | 85     |            |                 |       |         |          |
 
 Verdict: <which row of section 2 matched, and at which step it stopped improving>
+GPU verdict: <the GPU VERDICT line, and the FPS or score per step for a game>
 ```
 
 The `Verdict` line is the point of the exercise. A ladder without it is a table of

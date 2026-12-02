@@ -388,6 +388,15 @@ project uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 - A `Copy report` button in the GUI's System checks dialog. It puts the doctor's own
   output, prefixed with the tool versions and the verdict, on the clipboard, including
   on the path where doctor could not run at all. Check rows are now selectable by mouse.
+- `legion-powerbench` records the GPU graphics clock (`clocks.gr`) in the same
+  `nvidia-smi` call it already makes, and `report` adds a GPU table for the steady-state
+  window (power, enforced limit, utilization, temperature, clock) and a `GPU VERDICT`
+  line: GPU-bound, not GPU-bound, or inconclusive. After a saturated ladder it names the
+  CPU limits compared, the throughput change when the file has one, and the Tctl cost.
+  A game run without a recorded score is called GPU-bound by telemetry only.
+  `LEGION_POWERBENCH_GPU_BUSY_PCT` (default 95) sets when the GPU counts as saturated. A
+  ladder whose restoration profile has GPU limits refuses to start when they changed
+  since that profile was applied.
 
 ### Changed
 
@@ -435,6 +444,10 @@ project uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
   ask for that block wherever a gate result is stated. To read the skips from one
   transcript, both targets now send what their gates print on stderr to stdout with the
   rest, and run their gates one at a time under `make -j` too.
+- `legion-powerbench` CSVs have 19 columns: `gpu_clock_mhz` is appended after
+  `throughput`, so columns 1 to 18 keep their names and positions, and `report` still
+  reads 0.3.0 CSVs with the same CPU output. Implausible GPU readings (over 400 W,
+  150 C, 100% or 5000 MHz, or not a number) are left blank instead of stored.
 
 ## 0.3.0 - 2026-08-14
 

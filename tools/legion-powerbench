@@ -82,8 +82,12 @@ readonly BENCH_PROFILE="${LEGION_POWERBENCH_PROFILE_NAME:-powerbench-$$}"
 readonly TEMP_HEADROOM_C="${LEGION_POWERBENCH_TEMP_HEADROOM_C:-5}"
 readonly POWER_PIN_TOL_W="${LEGION_POWERBENCH_POWER_PIN_TOL_W:-3}"
 readonly GAIN_MIN_PCT="${LEGION_POWERBENCH_GAIN_MIN_PCT:-2}"
+# GPU verdict, docs/TUNING.md section 7: a step at or above this utilization is saturated.
+readonly GPU_BUSY_PCT="${LEGION_POWERBENCH_GPU_BUSY_PCT:-95}"
 
-readonly CSV_HEADER='step,phase,elapsed_s,stapm_w,slow_w,fast_w,temp_c,tctl_c,tccd_c,pkg_w,bzy_mhz,busy_pct,fan_rpm,gpu_w,gpu_limit_w,gpu_temp_c,gpu_util_pct,throughput'
+readonly CSV_HEADER='step,phase,elapsed_s,stapm_w,slow_w,fast_w,temp_c,tctl_c,tccd_c,pkg_w,bzy_mhz,busy_pct,fan_rpm,gpu_w,gpu_limit_w,gpu_temp_c,gpu_util_pct,throughput,gpu_clock_mhz'
+# The 0.3.0 header, without gpu_clock_mhz. report still reads files written with it.
+readonly CSV_HEADER_V1='step,phase,elapsed_s,stapm_w,slow_w,fast_w,temp_c,tctl_c,tccd_c,pkg_w,bzy_mhz,busy_pct,fan_rpm,gpu_w,gpu_limit_w,gpu_temp_c,gpu_util_pct,throughput'
 
 if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
     readonly C_RED=$'\033[31m' C_YELLOW=$'\033[33m' C_GREEN=$'\033[32m'
@@ -298,16 +302,19 @@ read_fan() {
     cat "$FAN_SOURCE"
 }
 
+# Watts, watts, Celsius, percent and MHz. Laptop drivers have reported 749.67 W, so a
+# reading outside its bound is dropped rather than stored; report applies the same bounds.
 gpu_sample() {
     "$NVIDIA_SMI_BIN" \
-        --query-gpu=power.draw,enforced.power.limit,temperature.gpu,utilization.gpu \
+        --query-gpu=power.draw,enforced.power.limit,temperature.gpu,utilization.gpu,clocks.gr \
         --format=csv,noheader,nounits 2>/dev/null |
-        awk -F, 'NR == 1 && NF == 4 {
-            for (i = 1; i <= 4; i++) {
+        awk -F, 'BEGIN { split("400 400 150 100 5000", bound, " ") }
+            NR == 1 && NF == 5 {
+            for (i = 1; i <= 5; i++) {
                 gsub(/^[ \t]+|[ \t]+$/, "", $i)
-                if (length($i) > 24 || $i !~ /^[0-9]+([.][0-9]+)?$/) $i = ""
+                if (length($i) > 24 || $i !~ /^[0-9]+([.][0-9]+)?$/ || $i + 0 > bound[i]) $i = ""
             }
-            printf "%s,%s,%s,%s\n", $1, $2, $3, $4
+            printf "%s,%s,%s,%s,%s\n", $1, $2, $3, $4, $5
         }'
 }
 
@@ -317,7 +324,7 @@ gpu_sample() {
 # the interval and therefore consumes it.
 sample_row() {
     local step="$1" phase="$2" elapsed="$3" throughput="${4:-}" interval="${5:-0}"
-    local started="${6:-}" tctl tccd pkg bzy busy fan gpu_w gpu_lim gpu_t gpu_u
+    local started="${6:-}" tctl tccd pkg bzy busy fan gpu_w gpu_lim gpu_t gpu_u gpu_mhz
     local read_started="${EPOCHREALTIME/./}" remaining delay elapsed_us
 
     pkg="" bzy="" busy=""
@@ -341,20 +348,20 @@ sample_row() {
     fan="$(read_fan 2>/dev/null || true)"
     is_number "$fan" || fan=""
 
-    gpu_w="" gpu_lim="" gpu_t="" gpu_u=""
+    gpu_w="" gpu_lim="" gpu_t="" gpu_u="" gpu_mhz=""
     if [[ "$GPU_SOURCE" == nvidia-smi ]]; then
-        IFS=, read -r gpu_w gpu_lim gpu_t gpu_u <<<"$(gpu_sample || true)"
+        IFS=, read -r gpu_w gpu_lim gpu_t gpu_u gpu_mhz <<<"$(gpu_sample || true)"
     fi
     if [[ -n "$started" ]]; then
         elapsed_us=$(( ${EPOCHREALTIME/./} - started ))
         printf -v elapsed '%d.%06d' "$(( elapsed_us / 1000000 ))" "$(( elapsed_us % 1000000 ))"
     fi
 
-    printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
+    printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
         "$step" "$phase" "$elapsed" \
         "$STEP_STAPM" "$STEP_SLOW" "$STEP_FAST" "$STEP_TEMP" \
         "${tctl:-}" "${tccd:-}" "${pkg:-}" "${bzy:-}" "${busy:-}" "${fan:-}" \
-        "${gpu_w:-}" "${gpu_lim:-}" "${gpu_t:-}" "${gpu_u:-}" "$throughput"
+        "${gpu_w:-}" "${gpu_lim:-}" "${gpu_t:-}" "${gpu_u:-}" "$throughput" "${gpu_mhz:-}"
 }
 
 sample_for() {
@@ -544,6 +551,12 @@ try:
     stapm, slow, fast, temp = map(int, limits)
     if not (5 <= stapm <= slow <= fast <= 200 and 50 <= temp <= 100):
         raise ValueError("running limits are out of range")
+    gpu = (("gpu_power_limit", "gpu_power_limit_w"), ("gpu_clock_max", "gpu_clock_max_mhz"))
+    pairs = [["" if v is None else str(v) for v in (record.get(r), profile.get(p))] for r, p in gpu]
+    if any(v and not re.fullmatch(r"[1-9][0-9]{0,4}", v) for pair in pairs for v in pair):
+        raise ValueError("invalid GPU limits")
+    if any(applied != saved_value for applied, saved_value in pairs):
+        raise ValueError("restoration profile changed since it was applied; apply it again first")
     print(name, *limits, json.dumps(record), sep="\n")
 except (ValueError, KeyError, TypeError, AttributeError) as exc:
     print("Cannot restore: " + str(exc), file=sys.stderr)
@@ -865,15 +878,26 @@ cmd_run() {
 cmd_report() {
     local file="${1:?usage: $PROGRAM report FILE}"
     [[ -r "$file" ]] || die "Cannot read '$file'."
-    local header
+    local header fields
     IFS= read -r header < "$file" || die "Empty CSV file."
-    [[ "$header" == "$CSV_HEADER" ]] || die "Unrecognised CSV header."
-    if ! is_number "$POWER_PIN_TOL_W" || ! is_number "$TEMP_HEADROOM_C" || ! is_number "$GAIN_MIN_PCT"; then
+    case "$header" in
+        "$CSV_HEADER") fields=19 ;;
+        "$CSV_HEADER_V1") fields=18 ;;
+        *) die "Unrecognised CSV header." ;;
+    esac
+    if ! is_number "$POWER_PIN_TOL_W" || ! is_number "$TEMP_HEADROOM_C" || ! is_number "$GAIN_MIN_PCT" ||
+        ! is_number "$GPU_BUSY_PCT"; then
         die "Report thresholds must be nonnegative numbers."
     fi
+    awk -v busy="$GPU_BUSY_PCT" 'BEGIN { exit !(busy + 0 <= 100) }' ||
+        die "LEGION_POWERBENCH_GPU_BUSY_PCT must be at most 100."
 
-    awk -F, -v tol="$POWER_PIN_TOL_W" -v head="$TEMP_HEADROOM_C" -v gain="$GAIN_MIN_PCT" '
+    awk -F, -v tol="$POWER_PIN_TOL_W" -v head="$TEMP_HEADROOM_C" -v gain="$GAIN_MIN_PCT" \
+        -v busy="$GPU_BUSY_PCT" -v nf="$fields" '
         function number(v) { return length(v) <= 24 && v ~ /^[0-9]+([.][0-9]+)?$/ }
+        function bounded(v, top) { return number(v) && v + 0 <= top }
+        function abs(v) { return v < 0 ? -v : v }
+        function mean(sum, n, format) { return n ? sprintf(format, sum / n) : "-" }
         function classify(s, t, p) {
             if (!(s in finish) || finish[s] < 120 || samples[s] < 2 || gaps[s] || finish[s] - previous[s] > 30)
                 return "inconclusive: incomplete run or insufficient continuous coverage of the final two minutes"
@@ -886,9 +910,60 @@ cmd_report() {
                 return "inconclusive: neither cap binds; check workload, CPU scheduling, memory pressure and firmware"
             return "inconclusive: neither signature is clean, extend the soak"
         }
+        # The coverage rule of the first classify branch, a well-formed step, and GPU power,
+        # limit and utilization plus Tctl in every window sample. Package power is not needed.
+        function gpu_usable(s) {
+            return (s in finish) && finish[s] >= 120 && samples[s] >= 2 && !gaps[s] && \
+                finish[s] - previous[s] <= 30 && !broken[s] && !gpu_gap[s]
+        }
+        function gpu_verdict(    i, n, s, u, lo, hi, first, last, a, b, x, y, t1, t2, tctl, change, pct) {
+            if (!any_gpu) return "no GPU telemetry in this file."
+            n = 0
+            for (i = 1; i <= steps; i++) {
+                s = name[i]
+                if (!gpu_usable(s)) continue
+                u[++n] = s
+                gw[s] = gw_sum[s] / gw_n[s]; gl[s] = gl_sum[s] / gl_n[s]
+                gu[s] = gu_sum[s] / gu_n[s]; tt[s] = t_sum[s] / t_n[s]
+            }
+            if (n < 2)
+                return "inconclusive: a GPU-bound verdict needs two completed steps with full GPU telemetry; this file has " n "."
+            lo = hi = u[1]
+            for (i = 2; i <= n; i++) {
+                if (gl[u[i]] < gl[lo]) lo = u[i]
+                if (gl[u[i]] > gl[hi]) hi = u[i]
+            }
+            if (gl[hi] - gl[lo] > tol + 0)
+                return sprintf("inconclusive: the enforced GPU power limit moved between %.1f W at %s and %.1f W at %s, so CPU and GPU effects cannot be separated.", \
+                    gl[lo], lo, gl[hi], hi)
+            for (i = 1; i <= n; i++) {
+                s = u[i]
+                if (gu[s] < busy + 0 && gw[s] < gl[s] - tol)
+                    return sprintf("not GPU-bound: the GPU had headroom at %s (%d%% busy, %.1f of %.1f W).", \
+                        s, int(gu[s]), gw[s], gl[s])
+            }
+            first = u[1]; last = u[n]
+            a = stapm[first] "W/" ceiling[first] "C"
+            b = stapm[last] "W/" ceiling[last] "C"
+            t1 = tt[first]; t2 = tt[last]
+            tctl = sprintf("%s %.1f C Tctl (%.1f to %.1f C)", t2 >= t1 ? "cost" : "saved", abs(t2 - t1), t1, t2)
+            x = tp[first]; y = tp[last]
+            if (x != "" && y != "" && x + 0 > 0) {
+                pct = 100 * (y - x) / x
+                change = sprintf("%s %.1f%% throughput (%s to %s)", y + 0 >= x + 0 ? "gained" : "lost", abs(pct), x, y)
+                if (pct < gain + 0)
+                    return sprintf("GPU-bound: raising CPU limits from %s to %s %s and %s; GPU power %.1f to %.1f W.", \
+                        a, b, change, tctl, gw[first], gw[last])
+                return sprintf("not GPU-bound: the GPU stayed saturated, yet raising CPU limits from %s to %s %s and %s.", \
+                    a, b, change, tctl)
+            }
+            return sprintf("GPU-bound by telemetry: the GPU stayed saturated from %s to %s; raising CPU limits %s and moved GPU power from %.1f to %.1f W. No throughput was recorded, so the FPS or score gain is unmeasured; record it as docs/TUNING.md section 10 describes.", \
+                a, b, tctl, gw[first], gw[last])
+        }
         NR == FNR {
             if ($2 == "summary" && number($3)) {
-                if ($1 in finish) bad[$1] = 1
+                if ($1 in finish) { bad[$1] = 1; broken[$1] = 1 }
+                if (NF != nf) broken[$1] = 1
                 finish[$1] = $3
                 if (number($18)) tp[$1] = $18
             }
@@ -899,17 +974,27 @@ cmd_report() {
             s = $1
             if (!(s in order)) { order[s] = ++steps; name[steps] = s }
             stapm[s] = $4; ceiling[s] = $7
-            if (!number($3) || $3 <= previous[s] || ((s in finish) && $3 > finish[s])) { bad[s] = 1; next }
+            if (!number($3) || $3 <= previous[s] || ((s in finish) && $3 > finish[s])) {
+                bad[s] = 1; broken[s] = 1
+                next
+            }
             gap = $3 - previous[s]
             previous[s] = $3
             if (!number($3) || !(s in finish) || $3 <= finish[s] - 120 || $3 > finish[s]) next
             if (gap > 30) gaps[s] = 1
             samples[s]++
-            if (NF != 18 || !number($4) || !number($7) || !number($8) || !number($10)) bad[s] = 1
+            if (NF != nf) broken[s] = 1
+            if (NF != nf || !number($4) || !number($7) || !number($8) || !number($10)) bad[s] = 1
             if (number($8)) { t_sum[s] += $8; t_n[s]++ }
             if (number($10)) { p_sum[s] += $10; p_n[s]++ }
             if (number($13)) { f_sum[s] += $13; f_n[s]++ }
             if (number($14)) { g_sum[s] += $14; g_n[s]++ }
+            if (bounded($14, 400)) { gw_sum[s] += $14; gw_n[s]++; any_gpu = 1 }
+            if (bounded($15, 400)) { gl_sum[s] += $15; gl_n[s]++ }
+            if (bounded($16, 150)) { gt_sum[s] += $16; gt_n[s]++ }
+            if (bounded($17, 100)) { gu_sum[s] += $17; gu_n[s]++ }
+            if (nf == 19 && bounded($19, 5000)) { gc_sum[s] += $19; gc_n[s]++ }
+            if (!bounded($14, 400) || !bounded($15, 400) || !bounded($17, 100) || !number($8)) gpu_gap[s] = 1
         }
         END {
             if (steps == 0) { print "No load samples in this file."; exit 1 }
@@ -945,7 +1030,19 @@ cmd_report() {
             if (stop > 0)
                 printf "\n  Throughput gain fell to %.1f%% at %s, below the %s%% stop rule.\n", \
                     stop_delta, name[stop], gain
-            printf "\n  docs/TUNING.md section 2 explains each verdict, section 6 the stop rules.\n"
+            if (any_gpu) {
+                printf "\nGPU (same window)\n"
+                printf "%-14s %-7s %-7s %-7s %-7s %-7s\n", "STEP", "GPU_W", "LIMIT_W", "UTIL", "GPU_C", "GPU_MHZ"
+                for (i = 1; i <= steps; i++) {
+                    s = name[i]
+                    printf "%-14s %-7s %-7s %-7s %-7s %-7s\n", s, \
+                        mean(gw_sum[s], gw_n[s], "%.1f"), mean(gl_sum[s], gl_n[s], "%.1f"), \
+                        mean(gu_sum[s], gu_n[s], "%.0f"), mean(gt_sum[s], gt_n[s], "%.0f"), \
+                        mean(gc_sum[s], gc_n[s], "%.0f")
+                }
+            }
+            printf "\nGPU VERDICT\n  %s\n", gpu_verdict()
+            printf "\n  docs/TUNING.md section 2 explains each verdict, section 6 the stop rules, section 7 the GPU verdict.\n"
         }
     ' "$file" "$file"
 }
