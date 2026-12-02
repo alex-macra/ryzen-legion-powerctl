@@ -110,7 +110,7 @@ limits. It restores your running profile afterward. `balanced-plus` stays capped
 - Python 3 and `setsid` (util-linux) for the measurement harness
 - Optional: `powerprofilesctl`; `pyside6` and `polkit` for the GUI; Python 3 for the GUI launcher
 
-The profiles were developed on one Lenovo Legion Pro 7 with a Ryzen 9 9955HX3D, and those observations were informal rather than benchmarks; [docs/TUNING.md](docs/TUNING.md) and `legion-powerbench` exist so the next set of numbers does not have to be. Automated verification is headless: the GUI has been exercised only offscreen, the polkit prompts have never been displayed, and the built package has not been installed on a real Arch system. Compatibility reports from other AMD Legion models are the most useful contribution right now: file one with the [compatibility report form](https://github.com/alex-macra/ryzen-legion-powerctl/issues/new?template=compatibility-report.yml), and reports whose authors agree are listed in [docs/TESTED-MODELS.md](docs/TESTED-MODELS.md).
+The profiles were developed on one Lenovo Legion Pro 7 with a Ryzen 9 9955HX3D, and those observations were informal rather than benchmarks; [docs/TUNING.md](docs/TUNING.md) and `legion-powerbench` exist so the next set of numbers does not have to be. Automated verification is headless: the GUI has been exercised only offscreen, the polkit prompts have never been displayed, and the built package has not been installed on a real Arch system. Compatibility reports from other AMD Legion models are the most useful contribution right now: file one with the [compatibility report form](https://github.com/alex-macra/ryzen-legion-powerctl/issues/new?template=compatibility-report.yml), and reports whose authors agree are listed in [docs/TESTED-MODELS.md](docs/TESTED-MODELS.md). [docs/FIELD-TEST.md](docs/FIELD-TEST.md) is the hardware checklist that closes those gaps on the development machine, and [docs/MEASUREMENTS.md](docs/MEASUREMENTS.md) is where its results go; it has not been run yet.
 
 ## Documentation
 
@@ -123,6 +123,8 @@ The profiles were developed on one Lenovo Legion Pro 7 with a Ryzen 9 9955HX3D, 
 | [Troubleshooting](docs/TROUBLESHOOTING.md) | Keyed by the error you actually see, starting with recovery |
 | [Tested models](docs/TESTED-MODELS.md) | Machines it has been reported on, from compatibility reports, plus the development machine |
 | [Firmware events](docs/FIRMWARE-EVENTS.md) | The protocol for finding out which events (suspend, AC, Fn+Q) revert the limits, and the table its results go in |
+| [Field test](docs/FIELD-TEST.md) | The owner's hardware checklist for what automated tests cannot observe: the package, polkit prompts, the GUI on real desktops, Orca, GPU control and firmware events |
+| [Measurements](docs/MEASUREMENTS.md) | What was observed on real hardware, filled in from that checklist |
 | [Architecture](docs/ARCHITECTURE.md) | How the CLI, the GUI and the boot service fit together |
 | [Interface](docs/UI.md) | Why Qt Widgets, how the window is laid out, and the accessibility account |
 | [Comparison](docs/COMPARISON.md) | How this differs from LenovoLegionLinux, CoreCtrl, TLP and others |

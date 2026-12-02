@@ -306,6 +306,15 @@ project uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `docs/FIELD-TEST.md`, the owner's checklist for walking the Legion through every claim
+  the headless suite cannot observe: the pacman install, real polkit prompts, the GUI on
+  KDE Plasma and GNOME, contrast and Orca, `legion-powerbench`, NVIDIA GPU control,
+  firmware events with and without the reapply hooks, AC and battery profiles, AppStream,
+  and owner research to confirm on this machine. `docs/MEASUREMENTS.md` is the template its
+  observations go in. Neither has been run: they hold no results yet. A new test checks
+  that the checklist runs only `legion-powerctl` and `legion-powerbench` subcommands and
+  options that exist, that both docs link only files that exist, and that they use plain
+  hyphens.
 - AppStream metainfo, `io.github.alexmacra.legion-powerctl`, installed to
   `/usr/share/metainfo` and launching `legion-powerctl.desktop`, so software centres can
   list the GUI. `make check` validates it with `appstreamcli validate --no-net` in the new

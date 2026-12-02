@@ -1,0 +1,870 @@
+# Field test on the Legion
+
+Automated verification is headless. The suite has never displayed a polkit prompt, installed
+the package on real Arch, run the GUI on a real desktop, heard it through a screen reader,
+or touched a real NVIDIA GPU, SMU or power adapter. This checklist walks the development
+machine, a Legion Pro 7 16ARX10 (83RU) with a Ryzen 9 9955HX3D and an RTX 5080, through
+every one of those claims once.
+
+It is a procedure, not a report. Nothing here predicts a reading: where a step says what to
+expect, that is a message the code prints, a state to observe, or a pass rule. The
+observations go in [MEASUREMENTS.md](MEASUREMENTS.md), whose section `M<n>` mirrors section
+`F<n>` here and holds one row per item.
+
+How to read an item:
+
+- `- [ ] F<n>.<m>` is the item, ticked when done.
+- The fenced block is what to run. Every root command is written with `sudo`. In a
+  command, `<...>`, the `W` and `C` after a limit option, and the F6 values `P`, `CAP`, `P+`
+  and `CAP+` are values you fill in.
+- `Expect:` is the message or state that passes. Inside a quoted message, `<...>` stands for
+  a value the command fills in.
+- `Record: M<n>` names the section of MEASUREMENTS.md, and the row there carries the item
+  id.
+
+The checklist assumes Arch or CachyOS with both a KDE Plasma and a GNOME session. Skip a
+desktop column you do not have, and say so in MEASUREMENTS. Which sessions (Wayland, X11)
+are covered is your call; note the session type beside each desktop.
+
+The only writes this checklist asks for are the tool's own commands, the package manager,
+and the desktop or firmware settings an item names. It never asks for `nvidia-smi -pl`,
+`-lgc` or `-rgc` by hand, and it never writes to `/sys/class/firmware-attributes/`.
+
+## F0. Before you start
+
+- [ ] F0.1 Read the recovery procedure before anything is applied:
+  [Recovery: the machine is unstable after applying a profile](TROUBLESHOOTING.md#recovery-the-machine-is-unstable-after-applying-a-profile).
+  Find the kernel command line editor of your boot loader now, so that adding
+  `systemd.mask=legion-powerctl.service` is a known move, not a search.
+  Expect: you can open the boot entry editor and know where the kernel parameters go.
+  Record: M0.
+- [ ] F0.2 Run every section on AC power unless the item says otherwise, with the laptop
+  on a hard surface.
+
+  ```bash
+  grep . /sys/class/power_supply/*/type /sys/class/power_supply/*/online
+  ```
+
+  Expect: the `Mains` supply reads `online` as `1`.
+  Record: M0.
+- [ ] F0.3 Fill the Machine block of MEASUREMENTS.md. It asks for model, firmware and
+  software versions only; do not copy a serial number, a MAC address or a user name.
+
+  ```bash
+  cat /sys/class/dmi/id/product_name /sys/class/dmi/id/product_version
+  cat /sys/class/dmi/id/bios_version /sys/class/dmi/id/bios_date
+  uname -r
+  grep '^PRETTY_NAME=' /etc/os-release
+  nvidia-smi --query-gpu=driver_version,name --format=csv,noheader
+  ryzenadj --help | grep -i '^Version'
+  plasmashell --version
+  gnome-shell --version
+  ```
+
+  Expect: every Machine field has a value or `not available`.
+  Record: M0.
+- [ ] F0.4 Capture the firmware's own limits on a boot where nothing has applied a profile
+  yet, as [TUNING.md section 1](TUNING.md#1-before-you-touch-anything) describes. If
+  legion-powerctl is not installed yet, do F1.1 first and come back here before F2. If its
+  boot service is on, turn it off and reboot first:
+
+  ```bash
+  sudo legion-powerctl disable
+  # reboot, then:
+  sudo legion-powerctl baseline --capture
+  legion-powerctl baseline --show
+  ```
+
+  Expect: `Captured the firmware limits to <file>.` or, from an earlier capture,
+  `Stock limits were already captured; they are never overwritten.`, then
+  `Stock limits recorded in <file>:` with four numeric limits. A capture refused with
+  `A profile was already applied this boot` means the boot was not clean: reboot and repeat.
+  Record: M0.
+
+## F1. Package install
+
+- [ ] F1.1 Install from a fresh clone, as [INSTALL.md](INSTALL.md) describes:
+
+  ```bash
+  ./install.sh --install-ryzenadj --no-enable
+  ```
+
+  Expect: `Skipping service enablement (--no-enable). Later: sudo legion-powerctl enable`
+  and `Installation complete.`; on a first install, pacman also prints
+  `The boot profile is balanced. Nothing was applied.`
+  Record: M1.
+- [ ] F1.2 Check that pacman owns every file and that none is altered:
+
+  ```bash
+  pacman -Qi legion-powerctl
+  pacman -Qkk legion-powerctl
+  ```
+
+  Expect: `Version` matches F1.4, and no file is reported missing or altered.
+  Record: M1.
+- [ ] F1.3 Check that the boot service was left off:
+
+  ```bash
+  systemctl is-enabled legion-powerctl.service
+  ```
+
+  Expect: `disabled`.
+  Record: M1.
+- [ ] F1.4 Run the version and the unprivileged doctor:
+
+  ```bash
+  legion-powerctl version
+  legion-powerctl doctor
+  ```
+
+  Expect: `legion-powerctl <version>`, then a last line
+  `Doctor result: 0 failure(s), <N> warning(s).`; copy every `WARN` row.
+  Record: M1.
+- [ ] F1.5 Check that the documentation was installed:
+
+  ```bash
+  ls /usr/share/doc/legion-powerctl/docs/
+  ```
+
+  Expect: the list includes `FIELD-TEST.md` and `MEASUREMENTS.md`.
+  Record: M1.
+- [ ] F1.6 Edit a shipped profile, rerun the installer as an upgrade, and check that the
+  edit survives ([Updating](INSTALL.md#updating)):
+
+  ```bash
+  sudo legion-powerctl configure quiet --description 'field test edit'
+  ./install.sh --install-ryzenadj --no-enable
+  legion-powerctl show quiet
+  ls /etc/legion-powerctl/profiles.d/
+  ```
+
+  Expect: `show quiet` still carries the description `field test edit`; note whether a
+  `quiet.conf.pacnew` appeared.
+  Record: M1.
+
+## F2. CLI lifecycle
+
+These steps use `balanced`, the profile a fresh install boots.
+
+- [ ] F2.1 Preview the apply:
+
+  ```bash
+  sudo legion-powerctl apply balanced --dry-run
+  ```
+
+  Expect: the last line is `Dry run complete; profile '<name>' was not applied.`
+  Record: M2.
+- [ ] F2.2 Apply it:
+
+  ```bash
+  sudo legion-powerctl apply balanced
+  ```
+
+  Expect: the last line is `Profile '<name>' applied successfully.`; copy any `WARNING:`
+  line.
+  Record: M2.
+- [ ] F2.3 Read the state back, unprivileged and as root:
+
+  ```bash
+  legion-powerctl status
+  sudo legion-powerctl status
+  ```
+
+  Expect: the root `Live limits:` line reads `in force (read back now)`. The unprivileged
+  one reads either that record with `(last checked <time>)` or
+  `not checked: reading the SMU needs root`.
+  Record: M2.
+- [ ] F2.4 Run the root doctor:
+
+  ```bash
+  sudo legion-powerctl doctor
+  ```
+
+  Expect: an `OK` `Limits` row reading `in force: <stapm>/<slow>/<fast> W, <temp> C`, and
+  `Doctor result: 0 failure(s), <N> warning(s).`
+  Record: M2.
+- [ ] F2.5 Turn on boot persistence:
+
+  ```bash
+  sudo legion-powerctl enable
+  ```
+
+  Expect: the last line is `<unit> is enabled and the active profile was applied.` If it
+  instead says `is enabled and reported success; ` copy the rest of the line.
+  Record: M2.
+- [ ] F2.6 Reboot, then confirm the boot apply as
+  [Confirm boot persistence](TROUBLESHOOTING.md#confirm-boot-persistence) shows:
+
+  ```bash
+  systemctl is-enabled legion-powerctl.service
+  systemctl show legion-powerctl.service --property=LoadState --property=ActiveState --property=SubState --property=Result --property=ExecMainStatus
+  journalctl -u legion-powerctl.service -b --no-pager
+  sudo legion-powerctl status
+  ```
+
+  Expect: `enabled`, `active`, `exited`, `success` and exit status `0`; the journal holds
+  `Boot apply: profile '<name>'`; `Live limits:` reads `in force (read back now)`.
+  Record: M2.
+- [ ] F2.7 Turn boot persistence off:
+
+  ```bash
+  sudo legion-powerctl disable
+  ```
+
+  Expect: the last line is
+  `<unit> is disabled. Existing SMU settings remain until firmware changes them or the machine reboots.`
+  Record: M2.
+- [ ] F2.8 Reboot, then compare what the SMU holds with the F0.4 capture:
+
+  ```bash
+  legion-powerctl baseline --show
+  sudo ryzenadj -i | grep -E 'stapm-limit|slow-limit|fast-limit|tctl-temp'
+  sudo legion-powerctl doctor
+  ```
+
+  Expect: the four raw readings equal the captured stock limits. The `Limits` row names
+  what the profile wanted against what the SMU reads, ending
+  `; re-run 'legion-powerctl apply'`, and every figure it reads equals the capture.
+  Record: M2.
+
+## F3. GUI with real pkexec
+
+Run every item once in KDE Plasma and once in GNOME, each with its own polkit agent. The
+GUI never runs as root; never start it with `sudo`.
+
+- [ ] F3.1 Launch **Legion Power Control** from the application menu.
+  Expect: the window opens with no terminal; the strip shows `RUNNING NOW` and `AT BOOT`.
+  Record: M3.
+- [ ] F3.2 Trigger each privileged action once and copy the text the polkit dialog shows:
+  save an edit (configure), `Apply now` (apply), the `SET BOOT` pin (select), the
+  `Re-apply at every boot` switch on (enable) and off (disable), `Repair balanced-plus`
+  (repair), and deleting a scratch profile you made for this (delete).
+  Expect: in that order,
+  `Authentication is required to write a CPU power limit profile`,
+  `Authentication is required to change CPU power limits`,
+  `Authentication is required to change the boot power profile`,
+  `Authentication is required to apply power limits at every boot`,
+  `Authentication is required to stop applying power limits at boot`,
+  `Authentication is required to reset power settings and repair the optional SMU driver`,
+  `Authentication is required to delete a power limit profile`. Configure, apply and select
+  are `auth_admin_keep`, so a second one within a few minutes asks for nothing; repair,
+  delete, enable and disable are `auth_admin` and ask every time.
+  Record: M3.
+- [ ] F3.3 Start `Apply now` on a profile that is not running, and cancel the polkit
+  dialog. Compare the state before and after:
+
+  ```bash
+  sudo legion-powerctl status
+  ```
+
+  Expect: the block under `Last successful apply:` and the `Live limits:` line are
+  unchanged, and the strip still names the profile that was running.
+  Record: M3.
+- [ ] F3.4 `Apply now` a profile and authenticate.
+  Expect: `RUNNING NOW` names it, with the badge `confirmed`, `partly confirmed` or
+  `unverified`; it agrees with the `Live limits:` line of `sudo legion-powerctl status`.
+  Record: M3.
+- [ ] F3.5 Click the `SET BOOT` pin on another profile row and authenticate.
+  Expect: the `BOOT` pin moves to that row, `AT BOOT` names it, and
+  `legion-powerctl status` shows it as `Active profile:`.
+  Record: M3.
+- [ ] F3.6 Turn `Re-apply at every boot` on, then off.
+  Expect: on, the status bar says `Boot service on; the boot profile was applied.`; off, it
+  says `Boot service off. The limits stay until a power cycle.`; `systemctl is-enabled
+  legion-powerctl.service` follows the switch each time.
+  Record: M3.
+- [ ] F3.7 Apply a different profile, then use the button that offers the previous one.
+  Expect: the button reads `Go back to '<name>'`, and after it, `RUNNING NOW` names the
+  previous profile again.
+  Record: M3.
+- [ ] F3.8 Open **Checks**, choose `Repair balanced-plus`, accept the repair prompt, and
+  cancel the polkit dialog.
+  Expect: the repair prompt was shown, and `sudo legion-powerctl status` is unchanged.
+  Record: M3.
+- [ ] F3.9 With the window open, switch the desktop between its light and dark colour
+  schemes.
+  Expect: the window follows each switch without a restart, and every text stays legible.
+  Record: M3.
+- [ ] F3.10 Set the desktop scale to 200%, then drag the window down to its minimum size,
+  720x480.
+  Expect: nothing is cut off; the editor scrolls, and `Apply now` stays on screen.
+  Record: M3.
+
+## F4. Accessibility
+
+Use Orca on both desktops; GNOME is its native home. Compare what you hear and see with
+[the accessibility account](UI.md#accessibility). Contrast targets are 4.5:1 for text
+and 3:1 for non-text.
+
+- [ ] F4.1 Tab through the main window from the profile list to `Apply now` and back.
+  Expect: every stop is reachable, in reading order, and nothing gets focus without a
+  visible ring.
+  Record: M4.
+- [ ] F4.2 Listen to the four stops and the four spin boxes.
+  Expect: the stops are announced as `Sustained (STAPM)`, `Slow PPT`, `Fast PPT` and
+  `Temperature ceiling`, and each spin box as the same name followed by `in` and its unit.
+  Record: M4.
+- [ ] F4.3 Save a profile (`Ctrl+S`), cause a validation error, and run the checks.
+  Expect: Orca speaks the save, the error (assertively) and the doctor result, once each.
+  Record: M4.
+- [ ] F4.4 Make the status poll fail: add a line `BROKEN` to `config.conf` with
+  `sudoedit /etc/legion-powerctl/config.conf`, wait for the status bar message to time
+  out, then remove the line again.
+  Expect: a `Status not updating` chip takes Tab focus, Orca reads the error from it, and
+  the recovery is announced when a poll succeeds again.
+  Record: M4.
+- [ ] F4.5 Open **Checks** and Tab through its rows, then press `Alt+C`.
+  Expect: each row is read as status, label and detail; `Alt+C` triggers `Copy report`.
+  Record: M4.
+- [ ] F4.6 With a colour picker, measure in light and dark: body text, each severity chip
+  (`OK`, `WARN`, `FAIL`), the focus ring, and the accent.
+  Expect: text at or above 4.5:1, the focus ring and other non-text at or above 3:1; record
+  each measured pair as you measured it.
+  Record: M4.
+- [ ] F4.7 Look at the symbolic icon on a light panel in each desktop.
+  Expect: record whether it is visible and the contrast you measure.
+  Record: M4.
+
+## F5. Measurement
+
+Follow [the harness](TUNING.md#4-the-harness) and
+[the game and VM comparison](TUNING.md#10-balanced-plus-with-a-game-and-a-vm) as written.
+Record results the way [TUNING.md section 9](TUNING.md#9-recording-a-result) shows; in
+MEASUREMENTS.md, keep only the CSV filenames and the Verdict lines.
+
+- [ ] F5.1 Check what telemetry the machine offers:
+
+  ```bash
+  sudo -v
+  legion-powerbench doctor
+  ```
+
+  Expect: copy every line it reports as missing.
+  Record: M5.
+- [ ] F5.2 Take an idle sample:
+
+  ```bash
+  legion-powerbench sample --duration 60 --out idle.csv
+  ```
+
+  Expect: `idle.csv` exists and has a GPU column with values.
+  Record: M5.
+- [ ] F5.3 Run one CPU ladder, then report it:
+
+  ```bash
+  legion-powerbench run --ladder stapm --from 65 --to 105 --step 10 --workload cpu --soak 600 --cool 300 --out ladder.csv
+  legion-powerbench report ladder.csv
+  ```
+
+  Expect: the run restores the profile that was running; the report ends with a `VERDICT`
+  section and a `GPU VERDICT` section. Write the TUNING section 9 `Verdict:` line.
+  Record: M5.
+- [ ] F5.4 Run the game plus VM comparison of TUNING section 10, three runs per condition,
+  and report each CSV.
+  Expect: every report has a `GPU VERDICT` line; for a game it starts
+  `GPU-bound by telemetry`, `not GPU-bound` or `inconclusive`. Fill the TUNING section 10
+  table there, not here.
+  Record: M5.
+- [ ] F5.5 Run the same ladder with the GPU loaded too, and report it:
+
+  ```bash
+  legion-powerbench run --ladder stapm --from 65 --to 105 --step 10 --workload crossload --soak 600 --cool 300 --out crossload.csv
+  legion-powerbench report crossload.csv
+  ```
+
+  Expect: the `GPU VERDICT` line, copied as printed.
+  Record: M5.
+
+## F6. GPU control on the RTX 5080
+
+Read [NVIDIA GPU limits](PROFILES.md#nvidia-gpu-limits) and
+[GPU rows in doctor](TROUBLESHOOTING.md#gpu-rows-in-doctor) first. Every GPU check records
+the raw driver output beside the tool's own report, so the tool is checked against the
+driver and not against itself. `nvidia-smi` is only ever read here.
+
+Choose the test values on the machine, from what F6.4 reports, and write them in M6:
+
+- `P`: a GPU power limit strictly between the reported minimum and the default.
+- `CAP`: a clock cap strictly between the lowest supported graphics clock and the design
+  maximum.
+- `P+`: the reported maximum power limit plus 1 W, and `CAP+`: the design maximum clock
+  plus 1 MHz. Both exist only to be refused.
+
+Nothing in this section raises a GPU limit above the driver's default.
+
+- [ ] F6.1 Check that the driver knows every field the tool queries:
+
+  ```bash
+  nvidia-smi --help-query-gpu
+  nvidia-smi --help-query-supported-clocks
+  ```
+
+  Expect: the first lists `pci.bus_id`, `driver_version`, `persistence_mode`,
+  `power.management`, `power.draw`, `power.limit`, `enforced.power.limit`,
+  `power.default_limit`, `power.min_limit`, `power.max_limit`, `clocks.gr`,
+  `clocks.max.gr`, `temperature.gpu`, `utilization.gpu` and `name`; the second lists
+  `graphics`.
+  Record: M6.
+- [ ] F6.2 Check that an unprivileged query works, that the driver versions agree, and who
+  owns `nvidia-smi`:
+
+  ```bash
+  nvidia-smi --query-gpu=driver_version,name --format=csv,noheader
+  cat /sys/module/nvidia/version
+  stat -c '%U %a %n' /usr/bin/nvidia-smi /usr/bin /usr /
+  ```
+
+  Expect: the query answers without `sudo`; both versions are equal; every path is owned by
+  `root` and writable by no group or other.
+  Record: M6.
+- [ ] F6.3 With nothing using the dGPU, let it suspend, then check that `status` leaves it
+  asleep and `doctor` says when it wakes it. `<BDF>` is the address doctor's `GPU` row
+  prints after `at`.
+
+  ```bash
+  cat /sys/bus/pci/devices/<BDF>/power/runtime_status
+  legion-powerctl status --json
+  legion-powerctl status
+  cat /sys/bus/pci/devices/<BDF>/power/runtime_status
+  legion-powerctl doctor
+  cat /sys/bus/pci/devices/<BDF>/power/runtime_status
+  ```
+
+  Expect: `suspended` before and after `status`, whose `GPU:` line ends
+  `not woken to read it`; after `doctor`, either still `suspended`, or its `GPU` row says
+  `and this check woke it`.
+  Record: M6.
+- [ ] F6.4 Compare the doctor GPU rows and the `status --json` `gpu` object with the raw
+  driver output, before any GPU apply:
+
+  ```bash
+  legion-powerctl doctor
+  legion-powerctl status --json
+  nvidia-smi -q -d POWER,CLOCK
+  nvidia-smi -q -d SUPPORTED_CLOCKS
+  ```
+
+  Expect: rows `GPU`, `GPU-services`, `GPU-power-limit`, `GPU-clocks`, `GPU-mode` and
+  `GPU-firmware`; every limit and clock they print equals the raw output, and so do
+  `power_limit_w`, `enforced_power_limit_w`, `default_power_limit_w`,
+  `min_power_limit_w`, `max_power_limit_w` and `max_graphics_clock_mhz`. Note whether the
+  requested power limit equals the default before the tool has touched it.
+  Record: M6.
+- [ ] F6.5 Record the GPU mode doctor infers beside the BIOS or Fn GPU-mode setting, and
+  the firmware interfaces present:
+
+  ```bash
+  legion-powerctl doctor
+  ls /sys/module | grep lenovo_wmi
+  ls /sys/class/firmware-attributes/
+  ls /sys/class/firmware-attributes/*/attributes/
+  uname -r
+  ```
+
+  Expect: the `GPU-mode` row (`discrete (dGPU only)`, `hybrid` or `unknown`) agrees with
+  the firmware setting; `GPU-firmware` lists the same attribute names as the `ls`. Nothing
+  is written there.
+  Record: M6.
+- [ ] F6.6 Check that out-of-range values are refused before anything is written. Use the
+  CPU limits of your daily profile (`legion-powerctl show <daily>`):
+
+  ```bash
+  sudo legion-powerctl configure gpu-over --stapm W --slow W --fast W --temp C --gpu-power-limit P+ --gpu-clock-max CAP+
+  sudo legion-powerctl apply gpu-over
+  echo "exit $?"
+  nvidia-smi -q -d POWER,CLOCK
+  ```
+
+  Expect: `is outside the driver's range` for each key, then
+  `Profile '<name>' was not fully applied: <problems>. Run 'legion-powerctl doctor'.` and
+  `exit 1`; the raw power limit and clocks are unchanged from F6.4.
+  Record: M6.
+- [ ] F6.7 Set `P` and `CAP` through a profile and read them back:
+
+  ```bash
+  sudo legion-powerctl configure gpu-probe --stapm W --slow W --fast W --temp C --gpu-power-limit P --gpu-clock-max CAP
+  sudo legion-powerctl apply gpu-probe
+  legion-powerctl status
+  nvidia-smi -q -d POWER,CLOCK
+  ```
+
+  Expect: for the power limit either `NVIDIA GPU power limit: <P> W (driver range <range>)`
+  or `The NVIDIA driver does not allow changing the power limit on <name>`; for the clock
+  either `NVIDIA GPU clock cap: <CAP> MHz (driver range <range>)` or
+  `The NVIDIA driver does not allow locking the graphics clock on <name>`. `status` shows a
+  `GPU limits set:` line for what was set, and the raw requested power limit equals `P`
+  when the first line printed. Search the raw `CLOCK` output for any field that shows the
+  lock, and record what you find.
+  Record: M6.
+- [ ] F6.8 Under a GPU-bound load, watch the graphics clock against the cap:
+
+  ```bash
+  nvidia-smi --query-gpu=clocks.gr,power.draw,enforced.power.limit,utilization.gpu --format=csv -l 5
+  ```
+
+  Expect: when F6.7 accepted the cap, `clocks.gr` stays at or below `CAP`.
+  Record: M6.
+- [ ] F6.9 Check whether what F6.7 set survives the dGPU's runtime suspend and a system
+  suspend: let the dGPU suspend (F6.3), wake it with the F6.8 load, then repeat after
+  `systemctl suspend` and resume.
+
+  ```bash
+  nvidia-smi -q -d POWER,CLOCK
+  legion-powerctl status
+  ```
+
+  Expect: record, for each, whether the requested power limit is still `P` and whether
+  `clocks.gr` still stays at or below `CAP` under load.
+  Record: M6.
+- [ ] F6.10 Apply your daily profile, which has no GPU keys, so the tool restores only what
+  it set:
+
+  ```bash
+  sudo legion-powerctl apply <daily>
+  legion-powerctl status
+  nvidia-smi -q -d POWER,CLOCK
+  ```
+
+  Expect: `NVIDIA GPU power limit restored to the driver default <W> W.` only if F6.7 set
+  the power limit, and `NVIDIA GPU clock cap removed.` only if it set the cap; no
+  `GPU limits set:` line; the raw requested power limit equals the raw default exactly,
+  decimals included.
+  Record: M6.
+- [ ] F6.11 Check that the boot apply carries the GPU keys and that the boot unit can reach
+  the driver:
+
+  ```bash
+  sudo legion-powerctl select gpu-probe
+  sudo legion-powerctl enable
+  # reboot, then:
+  grep nvidia /proc/devices
+  systemctl show legion-powerctl.service -p DevicePolicy -p DeviceAllow
+  journalctl -b -u legion-powerctl.service --no-pager
+  nvidia-smi -q -d POWER,CLOCK
+  ```
+
+  Expect: `DeviceAllow` includes `char-nvidiactl rw`, `char-nvidia rw` and
+  `char-nvidia-frontend rw`, and one of those names is a major in `/proc/devices`; the
+  journal shows `Boot apply: profile '<name>'` and the same GPU lines as F6.7, with no
+  `could not reach the nvidia driver`.
+  Record: M6.
+- [ ] F6.12 Put boot back on your daily profile:
+
+  ```bash
+  sudo legion-powerctl select <daily> --apply
+  ```
+
+  Expect: the same restore lines as F6.10.
+  Record: M6.
+- [ ] F6.13 In the F5 CSVs, check the GPU columns of the harness.
+  Expect: `gpu_clock_mhz` holds numbers in the samples; during the game, note the GPU
+  utilization against the busy default of 95; during the CPU ladder with `nvidia-powerd`
+  active, note whether the enforced limit moved between steps; copy the `GPU VERDICT` line
+  of the real ladder.
+  Record: M6.
+
+## F7. Firmware events
+
+- [ ] F7.1 Check that reading the SMU needs root:
+
+  ```bash
+  ryzenadj -i
+  echo "exit $?"
+  legion-powerctl status
+  ```
+
+  Expect: `ryzenadj -i` fails without root, and the `Live limits:` line reads
+  `not checked: reading the SMU needs root` or a record with `(last checked <time>)`.
+  Record: M7.
+- [ ] F7.2 Run the whole [firmware events protocol](FIRMWARE-EVENTS.md) with reapply off,
+  and fill [its results table](FIRMWARE-EVENTS.md#results), not MEASUREMENTS.
+  Expect: `legion-powerctl status` shows `Reapply on:      <events>` reading `off`
+  throughout.
+  Record: M7.
+- [ ] F7.3 Give the protocol's `fw-probe` profile the F6 GPU values, make it the boot
+  profile, and turn on the event reapply:
+
+  ```bash
+  sudo legion-powerctl configure fw-probe --gpu-power-limit P --gpu-clock-max CAP
+  sudo legion-powerctl select fw-probe --apply
+  sudo legion-powerctl enable --reapply-on resume,ac
+  systemctl is-enabled legion-powerctl-reapply@resume.service
+  legion-powerctl status
+  legion-powerctl doctor
+  ```
+
+  Expect: `Reapply after firmware events: <events>.` reading `resume, ac` before the enable
+  line; `enabled`; `Reapply on:      <events>` reading `resume, ac`; an `OK` `Reapply` row
+  reading `after <events>`.
+  Record: M7.
+- [ ] F7.4 Suspend and resume three times. After each resume, wait 10 seconds:
+
+  ```bash
+  journalctl -b -u legion-powerctl-reapply@resume.service --no-pager
+  sudo legion-powerctl status
+  sudo ryzenadj -i | grep -E 'stapm-limit|slow-limit|fast-limit|tctl-temp'
+  nvidia-smi -q -d POWER,CLOCK
+  ```
+
+  Expect: the journal shows `Reapply after <event>: profile '<name>'` with `resume` as the
+  event; the last apply has `TRIGGER=<event>` with `resume`; `Live limits:` reads
+  `in force (read back now)` or `REVERTED by firmware`, copied as printed; the raw CPU and
+  GPU readings match what was applied, or say what differs.
+  Record: M7.
+- [ ] F7.5 In a second terminal, watch the power supply events, then unplug and plug the
+  AC adapter three times each:
+
+  ```bash
+  udevadm monitor --udev --subsystem-match=power_supply
+  ```
+
+  and after each change, 10 seconds later:
+
+  ```bash
+  journalctl -b -u legion-powerctl-reapply@ac.service --no-pager
+  sudo legion-powerctl status
+  sudo ryzenadj -i | grep -E 'stapm-limit|slow-limit|fast-limit|tctl-temp'
+  nvidia-smi -q -d POWER,CLOCK
+  ```
+
+  Expect: a `change` event for the Mains supply on every plug and unplug; the journal shows
+  `Reapply after <event>: profile '<name>'` with `ac` as the event, and no
+  `Reapply after <event> skipped:` line, which would mean `systemctl is-enabled` failed
+  inside the hardened unit; the readings as in F7.4.
+  Record: M7.
+- [ ] F7.6 After any event in F7.4 or F7.5, wait one more minute and read again:
+
+  ```bash
+  sudo legion-powerctl status
+  ```
+
+  Expect: record whether a `REVERTED by firmware` line appears only after the one immediate
+  reapply.
+  Record: M7.
+- [ ] F7.7 When a root `status` has seen a revert, look at the GUI.
+  Expect: the badge reads `reverted by firmware`, with the drift in its tooltip and in what
+  Orca speaks; with no revert seen, record that.
+  Record: M7.
+- [ ] F7.8 Turn persistence and the hooks off:
+
+  ```bash
+  sudo legion-powerctl disable
+  systemctl is-enabled legion-powerctl-reapply@resume.service
+  legion-powerctl status
+  ```
+
+  Expect: `Reapply after firmware events: off.`, then
+  `<unit> is disabled. Existing SMU settings remain until firmware changes them or the machine reboots.`;
+  `disabled`; `Reapply on:      <events>` reading `off`.
+  Record: M7.
+
+## F8. AC and battery profiles
+
+- [ ] F8.1 Check that the adapter is visible as a Mains supply before the boot unit runs:
+
+  ```bash
+  grep . /sys/class/power_supply/*/type /sys/class/power_supply/*/online
+  ```
+
+  Expect: one supply of type `Mains` whose `online` is `0` or `1`.
+  Record: M8.
+- [ ] F8.2 Name a profile for each source in `config.conf` (hand-edited; your choice of
+  profiles), then read it back:
+
+  ```bash
+  sudoedit /etc/legion-powerctl/config.conf
+  # add, for example: AC_PROFILE=balanced-plus and BATTERY_PROFILE=quiet
+  legion-powerctl status
+  legion-powerctl doctor
+  ```
+
+  Expect: `status` shows `On AC:`, `On battery:` and `Power source:` lines; doctor shows an
+  `OK` `Power-source` row naming the source and the profile boot applies.
+  Record: M8.
+- [ ] F8.3 Turn on persistence with the ac hook:
+
+  ```bash
+  sudo legion-powerctl enable --reapply-on resume,ac
+  ```
+
+  Expect: `Reapply after firmware events: <events>.` reading `resume, ac`, and the enable
+  line of F2.5.
+  Record: M8.
+- [ ] F8.4 Reboot on AC, then on battery (shut down, unplug, start):
+
+  ```bash
+  journalctl -b -u legion-powerctl.service --no-pager
+  sudo legion-powerctl status
+  ```
+
+  Expect: on AC, `On AC power: applying AC_PROFILE '<name>'.`; on battery,
+  `On battery: applying BATTERY_PROFILE '<name>'.`; never
+  `Could not tell AC from battery`; `Live limits:` reads `in force (read back now)`.
+  Record: M8.
+- [ ] F8.5 With the ac hook on, plug and unplug the adapter:
+
+  ```bash
+  journalctl -b -u legion-powerctl-reapply@ac.service --no-pager
+  sudo legion-powerctl status
+  ```
+
+  Expect: each change reapplies the profile for the new source, and `Power source:` follows.
+  Record: M8.
+- [ ] F8.6 Look at the GUI strip and listen to it with Orca.
+  Expect: the boot cell is captioned `ON AC / ON BATTERY` and shows both names; Orca reads
+  `On AC: <name>. On battery: <name>.`
+  Record: M8.
+- [ ] F8.7 Charge from a USB-C PD charger only, with the barrel adapter unplugged:
+
+  ```bash
+  grep . /sys/class/power_supply/*/type /sys/class/power_supply/*/online
+  legion-powerctl status
+  ```
+
+  Expect: record which supply shows online and what `Power source:` reads.
+  Record: M8.
+
+## F9. Packaging extras
+
+- [ ] F9.1 Validate the installed AppStream metainfo:
+
+  ```bash
+  appstreamcli validate --no-net /usr/share/metainfo/io.github.alexmacra.legion-powerctl.metainfo.xml
+  ```
+
+  Expect: the validation passes with no warning.
+  Record: M9.
+- [ ] F9.2 Open Discover in KDE and GNOME Software in GNOME and search for the app.
+  Expect: `Legion Power Control` is listed as installed.
+  Record: M9.
+
+## F10. Report and clean up
+
+Run this section last. If you are running the owner research checks in F11, finish them
+first.
+
+- [ ] F10.1 In the GUI, open **Checks** and press `Copy report`, then paste it into a file.
+  Expect: the doctor's own output, prefixed with the tool versions.
+  Record: M10.
+- [ ] F10.2 Restore the daily setup: select and apply your daily profile, decide whether
+  boot persistence and `AC_PROFILE`/`BATTERY_PROFILE` stay, put back the `quiet`
+  description F1.6 changed if you care to, and delete the probe profiles:
+
+  ```bash
+  sudo legion-powerctl select <daily> --apply
+  sudo legion-powerctl delete fw-probe
+  sudo legion-powerctl delete gpu-probe
+  sudo legion-powerctl delete gpu-over
+  legion-powerctl status
+  ```
+
+  Expect: `Active profile:` is your daily profile, `Live limits:` (as root) reads
+  `in force (read back now)`, and no `GPU limits set:` line remains unless your daily
+  profile sets one.
+  Record: M10.
+- [ ] F10.3 Optional, your call: uninstall the package and check what it leaves:
+
+  ```bash
+  sudo pacman -R legion-powerctl
+  ls /etc/legion-powerctl/ /etc/legion-powerctl/profiles.d/
+  ```
+
+  Expect: every edited configuration file is kept as `.pacsave`, as
+  [Uninstalling](INSTALL.md#uninstalling) describes. Reinstall with F1.1 if you go on.
+  Record: M10.
+- [ ] F10.4 File the compatibility report with the form linked from the README, ticking the
+  listing box if the machine may appear in [TESTED-MODELS.md](TESTED-MODELS.md). Publishing
+  to the AUR or COPR ([packaging/README.md](../packaging/README.md)) is a separate decision
+  and also yours.
+  Expect: the report is filed by you; nothing here files or publishes it.
+  Record: M10.
+
+## F11. Owner research to confirm on this machine
+
+These checks come from owner research that is not verified: most of it was observed on the
+Intel twin (Legion Pro 7i Gen 10), which shares the chassis and cooling. Treat every claim
+here as something to confirm or refute on this machine, never as a fact. Run each item
+beside the section it names.
+
+- [ ] F11.1 Record the BIOS version and date before any test, and again after every BIOS
+  update, since updates have been reported to change thermal limits and fan behaviour:
+
+  ```bash
+  cat /sys/class/dmi/id/bios_version /sys/class/dmi/id/bios_date
+  ```
+
+  Expect: a new row in M11 for each BIOS seen.
+  Record: M11.
+- [ ] F11.2 Record the state of `nvidia-powerd`, then the GPU power under the same GPU load
+  (the F5 game scene) with it stopped and running. Put it back the way you found it.
+
+  ```bash
+  systemctl is-enabled nvidia-powerd
+  systemctl is-active nvidia-powerd
+  sudo systemctl stop nvidia-powerd
+  nvidia-smi --query-gpu=power.draw,enforced.power.limit,clocks.gr,utilization.gpu --format=csv -l 5
+  sudo systemctl start nvidia-powerd
+  nvidia-smi --query-gpu=power.draw,enforced.power.limit,clocks.gr,utilization.gpu --format=csv -l 5
+  ```
+
+  Expect: record both states and the power draw and enforced limit in each.
+  Record: M11.
+- [ ] F11.3 Under the same load, record GPU power and the game's FPS in each platform
+  profile the machine offers, switched with Fn+Q. Note whether the BIOS offers a "Silent
+  Performance Mode" or similar, and its effect when on. The research says that in the
+  custom profile a GPU power setting above about 80 W selects a louder fan table: note the
+  fan noise at your F6 value `P` in custom, and which side of 80 W it is.
+
+  ```bash
+  cat /sys/firmware/acpi/platform_profile_choices
+  cat /sys/firmware/acpi/platform_profile
+  nvidia-smi --query-gpu=power.draw,enforced.power.limit,clocks.gr --format=csv -l 5
+  ```
+
+  Expect: one row per profile, with power, FPS and fan noise in your words.
+  Record: M11.
+- [ ] F11.4 Find which external ports are wired to the NVIDIA card, in hybrid and in
+  dGPU-only mode:
+
+  ```bash
+  ls -l /sys/class/drm/
+  grep . /sys/class/drm/card*-*/status
+  legion-powerctl doctor
+  ```
+
+  Expect: for each connector, the card it belongs to, matched against the NVIDIA address
+  in doctor's `GPU` row, and the `GPU-mode` row for each mode.
+  Record: M11.
+- [ ] F11.5 Check that Wi-Fi and Bluetooth still work after suspend and resume (the Intel
+  twin reportedly drops Wi-Fi):
+
+  ```bash
+  nmcli radio
+  nmcli device status
+  bluetoothctl show
+  ```
+
+  Expect: record whether both are up and connected after each resume of F7.4.
+  Record: M11.
+- [ ] F11.6 Check that both fans spin under the F5 CPU and GPU loads (one owner reported a
+  stalled fan):
+
+  ```bash
+  grep . /sys/class/hwmon/hwmon*/name /sys/class/hwmon/hwmon*/fan*_input
+  ```
+
+  Expect: record each fan reading under load; a fan at zero while the other spins is a
+  finding.
+  Record: M11.
+- [ ] F11.7 Under a sustained F5 load, compare the barrel charger with a USB-C charger:
+
+  ```bash
+  grep . /sys/class/power_supply/*/type /sys/class/power_supply/*/online
+  sudo legion-powerctl status
+  legion-powerbench sample --duration 600 --out charger-barrel.csv
+  legion-powerbench sample --duration 600 --out charger-usbc.csv
+  ```
+
+  Expect: record whether `Live limits:` stays `in force (read back now)` on each charger,
+  and any drop in package power, flicker or slowdown.
+  Record: M11.

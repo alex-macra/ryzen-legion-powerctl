@@ -1839,4 +1839,68 @@ assert_contains 'metainfo 9.9.9' "$version_out" 'verify-versions did not print t
 assert_contains 'the RPM spec, and the AppStream metainfo' "$version_out" \
     'the mismatch message does not name the RPM spec and the metainfo'
 
+printf 'Test 85: the field-test checklist names only commands that exist, links only files that exist, and uses plain hyphens\n'
+field_cli_words="$(sed -n 's/^  legion-powerctl \([a-z][a-z-]*\).*/\1/p' "$CLI" | sort -u)"
+field_bench_words="$(sed -n 's/^  legion-powerbench \([a-z][a-z-]*\).*/\1/p' "$ROOT_DIR/tools/legion-powerbench" | sort -u)"
+assert_contains 'doctor' "$field_cli_words" 'the CLI usage lines could not be read'
+assert_contains 'report' "$field_bench_words" 'the powerbench usage lines could not be read'
+# Prints a FAIL line for each subcommand or option a fenced line of FILE runs that the
+# CLI or powerbench does not have (with RUNS=1), each relative link that resolves to
+# nothing from docs/, and an em or en dash.
+field_doc_problems() {
+    local file="$1" label="$2" runs="$3" line word option target
+    if [[ "$runs" == 1 ]]; then
+        while IFS= read -r line; do
+            while IFS= read -r word; do
+                [[ -z "$word" ]] || grep -qFx -- "$word" <<<"$field_cli_words" || printf \
+                    "FAIL: %s runs 'legion-powerctl %s', which the CLI usage does not list\n" "$label" "$word"
+            done < <(grep -oE '(^|[[:space:]])legion-powerctl [a-z][a-z-]*' <<<"$line" | sed 's/.*legion-powerctl //')
+            while IFS= read -r word; do
+                [[ -z "$word" ]] || grep -qFx -- "$word" <<<"$field_bench_words" || printf \
+                    "FAIL: %s runs 'legion-powerbench %s', which the powerbench usage does not list\n" "$label" "$word"
+            done < <(grep -oE '(^|[[:space:]])legion-powerbench [a-z][a-z-]*' <<<"$line" | sed 's/.*legion-powerbench //')
+            grep -qE '(^|[[:space:]])legion-powerctl [a-z]' <<<"$line" || continue
+            while IFS= read -r option; do
+                [[ -z "$option" ]] || grep -qE -- "${option}([^a-z-]|\$)" "$CLI" || printf \
+                    "FAIL: %s passes '%s' to legion-powerctl, which the CLI never mentions\n" "$label" "$option"
+            done < <(grep -oE -- '(^|[[:space:]])--[a-z][a-z-]*' <<<"$line" | sed 's/^[[:space:]]*//')
+        done < <(awk '/^[[:space:]]*```/ { fenced = !fenced; next } fenced' "$file")
+    fi
+    while IFS= read -r target; do
+        target="${target%%#*}"
+        [[ -z "$target" || "$target" =~ ^[a-z][a-z0-9+.-]*: ]] && continue
+        [[ -e "$ROOT_DIR/docs/$target" ]] || printf 'FAIL: %s links %s, which does not exist\n' "$label" "$target"
+    done < <(grep -oE '\]\([^)[:space:]]+\)' "$file" | sed -e 's/^](//' -e 's/)$//')
+    if LC_ALL=C grep -qF -e $'\xe2\x80\x93' -e $'\xe2\x80\x94' "$file"; then
+        printf 'FAIL: %s contains an em or en dash\n' "$label"
+    fi
+    return 0
+}
+{
+    printf '# Sample\n\n[ok](TUNING.md#4-the-harness) [anchor](#here) [web](https://example.invalid/x)\n'
+    printf '[gone](NOPE.md#top) Not a command: legion-powerctl frobnicate.\n\n```bash\n'
+    printf 'sudo legion-powerctl apply balanced --dry-run\nlegion-powerctl-gui\n'
+    printf 'systemctl is-enabled legion-powerctl.service --nope-not-checked\n'
+    printf 'sudo legion-powerctl frobnicate --nope\nlegion-powerbench report ladder.csv\nlegion-powerbench bake\n```\n'
+    printf 'An em dash \xe2\x80\x94 here.\n'
+} > "$TMP/field-sample.md"
+assert_eq "$(printf '%s\n' \
+    "FAIL: sample runs 'legion-powerctl frobnicate', which the CLI usage does not list" \
+    "FAIL: sample passes '--nope' to legion-powerctl, which the CLI never mentions" \
+    "FAIL: sample runs 'legion-powerbench bake', which the powerbench usage does not list" \
+    'FAIL: sample links NOPE.md, which does not exist' \
+    'FAIL: sample contains an em or en dash')" \
+    "$(field_doc_problems "$TMP/field-sample.md" sample 1)" \
+    'the check does not report exactly the unknown subcommands, the unknown option, the dead link and the dash'
+for field_doc in docs/FIELD-TEST.md docs/MEASUREMENTS.md; do
+    [[ -s "$ROOT_DIR/$field_doc" ]] || { printf 'FAIL: %s is missing\n' "$field_doc" >&2; exit 1; }
+done
+field_problems="$(
+    field_doc_problems "$ROOT_DIR/docs/FIELD-TEST.md" docs/FIELD-TEST.md 1
+    field_doc_problems "$ROOT_DIR/docs/MEASUREMENTS.md" docs/MEASUREMENTS.md 0
+)"
+[[ -z "$field_problems" ]] || { printf '%s\n' "$field_problems" >&2; exit 1; }
+assert_contains 'sudo legion-powerctl enable --reapply-on resume,ac' "$(<"$ROOT_DIR/docs/FIELD-TEST.md")" \
+    'the checklist could not be read, or no longer runs a legion-powerctl command for the check to see'
+
 printf 'All tests passed.\n'
