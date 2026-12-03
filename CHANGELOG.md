@@ -306,6 +306,23 @@ project uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- A profile can set `X3D_MODE=cache` or `frequency` (`configure --x3d-mode`, empty for
+  untouched), the scheduling preference the `amd_x3d_vcache` driver offers on dual-CCD
+  X3D CPUs. It applies right after EPP under the power-operation lock, is recorded in
+  `/run/legion-powerctl/x3d-mode.env` before the write, and a later profile without the
+  key restores it only while the driver still reads what the tool set. A missing or
+  unusable control, an unrecordable mode or a write that does not take is a warning that
+  skips the key; no X3D outcome changes the apply result or exit status. The last-apply
+  record gains `X3D_MODE_APPLIED`, repair restores a recorded mode, and the shipped
+  profiles leave the key empty.
+- `doctor` gains a `CCD-map` row and an `X3D-mode` row, and `status` an `X3D:` line and
+  an `x3d` object right after `cpu_epp` in `status --json`: which CPUs share the larger
+  3D V-Cache L3 and which the smaller L3 of the frequency CCD, read only from the
+  kernel's cache topology as CPU lists for `taskset -c` and a libvirt `cpuset`, and the
+  mode the driver reports. Each profile in `status --json` gains `x3d_mode`.
+- TUNING.md gains section 11, pinning a VM to the frequency CCD from those lists; the idea
+  comes from unverified owner research and is unmeasured. FIELD-TEST.md section F13 and
+  MEASUREMENTS.md section M13 check the X3D assumptions on the hardware.
 - `doctor` and `status` say, read only, what can hold the GPU back. `GPU-services` warns
   with the fix when `nvidia-powerd` is not installed, or installed but not active and
   enabled, and
@@ -468,6 +485,10 @@ project uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The scope boundary moves again: the tool may now write the `amd_x3d_mode` attribute of
+  the `amd_x3d_vcache` driver, but only when a profile sets `X3D_MODE`. It still pins no
+  CPU and sets no cpuset or CPU isolation. README, WHY, PROFILES, ARCHITECTURE, SECURITY
+  and the man page say so.
 - The scope boundary moves: the GPU can now be limited, but only through the NVIDIA
   driver's own interface and within the range it reports. There are still no overclocks,
   voltage or clock offsets, memory clocks, persistence-mode changes, VBIOS changes, fan

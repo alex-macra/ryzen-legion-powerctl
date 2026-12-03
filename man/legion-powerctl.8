@@ -8,7 +8,8 @@ legion-powerctl \- configure Ryzen CPU and NVIDIA GPU power limits on Lenovo Leg
 .B legion-powerctl
 validates named profiles, applies RyzenAdj package-power and temperature limits,
 and optionally controls powerprofilesctl, CPUFreq boundaries, boost, AMD
-P-State EPP, and an NVIDIA GPU power limit and graphics clock cap set through
+P-State EPP, the AMD X3D cache or frequency preference, and an NVIDIA GPU power
+limit and graphics clock cap set through
 nvidia-smi within the range the driver reports. Its systemd service is a one-shot
 unit that runs once at boot.
 .SH COMMANDS
@@ -36,7 +37,7 @@ cannot be combined with --boot.
 .B configure PROFILE [OPTIONS]
 Create or update a profile. Options include --stapm, --slow, --fast, --temp,
 --power-profile, --min-mhz, --max-mhz, --boost, --epp, --gpu-power-limit,
---gpu-clock-max, --description, --select, and --apply. With --select and --apply,
+--gpu-clock-max, --x3d-mode, --description, --select, and --apply. With --select and --apply,
 the boot profile changes only after the apply succeeds.
 --gpu-power-limit W sets GPU_POWER_LIMIT in whole watts (1 to 1000) and
 --gpu-clock-max MHz sets GPU_CLOCK_MAX in whole MHz (100 to 10000); an empty
@@ -46,6 +47,12 @@ ends partial with exit status 1. A control the driver does not support, or an
 unavailable GPU, is a warning that skips the key. A later profile without a key
 restores only a key this tool set: the power limit goes back to the driver default,
 and nvidia-smi -rgc removes any graphics clock lock.
+--x3d-mode cache|frequency sets X3D_MODE, the scheduling preference of the
+amd_x3d_vcache driver, applied right after EPP; an empty argument clears the key and
+leaves the preference untouched. A missing or unusable control, a mode that cannot be
+recorded, or a write the driver does not take is a warning that skips the key and never
+fails the apply. A later profile without the key restores the mode this tool found, and
+only while the driver still reads what this tool set.
 .TP
 .B wizard [PROFILE]
 Open an interactive profile editor. powerbench-* scratch names are refused.
@@ -79,6 +86,11 @@ when a confirmed apply no longer holds, NOT in force when an unconfirmed one doe
 not, partly read, or unknown. Reading the SMU needs root; an unprivileged status
 repeats the last root check of the same apply, or says it was not checked. A
 revert is reported, not an error: the exit status stays 0.
+An X3D line (x3d in JSON, after cpu_epp) reports the L3 map from sysfs, read only:
+which CPUs share the larger 3D V-Cache L3 (the cache CCD) and which the smaller L3 of the
+frequency CCD, as CPU lists for taskset -c and a libvirt cpuset, and the amd_x3d_mode the
+driver reports. The text line is printed only when the CPUs split into a cache and a
+frequency CCD or the driver exposes the mode.
 A GPU line (gpu in JSON, null without an NVIDIA display device) reports the NVIDIA
 dGPU read only: its state, power limits and range, and clocks. Status never wakes a
 suspended dGPU: when power/runtime_status says it is asleep it reports it asleep
@@ -97,6 +109,9 @@ without an NVIDIA GPU). The connectors come from sysfs and never wake the dGPU.
 .B doctor
 Run compatibility and installation checks, including RyzenAdj version,
 Secure Boot/kernel-lockdown state, and conflicting power-management tools.
+After the Limits row, a CCD-map row, always OK, names the L3 map, and an X3D-mode row
+compares the active profile's X3D_MODE with what the driver reports, OK or WARN, never
+FAIL. Neither writes the control.
 Read-only NVIDIA rows follow: the GPU and driver, nvidia-powerd and
 nvidia-persistenced, power limits, clocks, the GPU mode, the display outputs of each
 card and the Lenovo firmware attribute names. They are OK or WARN, never FAIL: WARN when
@@ -213,6 +228,11 @@ APPLIED_AT match last-apply.env.
 The NVIDIA GPU power limit and clock cap this tool set, the bus ID and the power
 limit read before the first set. A later profile without a key restores only what
 is recorded here. Volatile, like the driver state it describes.
+.TP
+.I /run/legion-powerctl/x3d-mode.env
+The AMD X3D mode this tool set, the mode the driver read before, and when it was set.
+A later profile without X3D_MODE restores only what is recorded here, and only while the
+driver still reads it. Volatile: gone after a reboot.
 .TP
 .I /run/legion-powerctl/smu-written
 The boot ID of a boot in which an apply or repair started to write SMU limits.

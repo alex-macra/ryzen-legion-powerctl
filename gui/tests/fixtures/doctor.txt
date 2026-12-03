@@ -14,6 +14,8 @@ OK    GUI                      /usr/bin/legion-powerctl-gui (PySide6 and polkit 
 OK    Profile                  balanced-plus
 OK    Power-source             AC power; boot applies 'balanced-plus' (AC_PROFILE)
 OK    Limits                   in force: 70/75/85 W, 72 C
+OK    CCD-map                  no usable L3 cache data under cpuN/cache, so no CCD map
+OK    X3D-mode                 not available: the amd_x3d_vcache driver is not bound (it needs kernel 6.13 or newer and firmware that exposes the AMDI0101 device); X3D_MODE would be skipped
 OK    GPU                      NVIDIA GeForce RTX 5080 Laptop GPU at 0000:01:00.0, driver 580.95.05
 OK    GPU-services             nvidia-powerd active (enabled), nvidia-persistenced inactive (enabled), persistence mode disabled
 OK    GPU-power-limit          enforced 175 W, requested 175 W, default 80 W, range 5-175 W, drawing 140.5 W; changing it: untested, this check never writes

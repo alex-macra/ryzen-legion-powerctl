@@ -17,13 +17,13 @@ alone could not do, while the shared cooler keeps headroom for the GPU. An earli
 sustained load, so the sustained budget came down and the ceiling is now adjustable
 in steps up to 82 °C.
 
-The shipped profiles leave the GPU untouched, so any GPU benefit is indirect. A profile
-can cap the GPU through its driver (see below), but nothing raises it beyond the range the
-driver reports. The observations above come from one Lenovo Legion Pro 7 with a Ryzen 9 9955HX3D and are
-informal, not controlled benchmarks. Windows may have a similar trade-off, but
-neither the project nor this profile has been tested there. Treat `balanced-plus` as
-a starting point and measure it on your own hardware; [TUNING.md](TUNING.md) gives the
-method, and `legion-powerbench` runs it.
+The shipped profiles leave the GPU and the X3D preference untouched, so any GPU benefit
+is indirect. A profile can cap the GPU through its driver (see below), but nothing
+raises it beyond the range the driver reports. The observations above come from one
+Lenovo Legion Pro 7 with a Ryzen 9 9955HX3D and are informal, not controlled benchmarks.
+Windows may have a similar trade-off, but neither the project nor this profile has been
+tested there. Treat `balanced-plus` as a starting point and measure it on your own
+hardware; [TUNING.md](TUNING.md) gives the method, and `legion-powerbench` runs it.
 
 ## Why RyzenAdj, when the kernel now exposes these knobs
 
@@ -78,11 +78,30 @@ polkit policy pins `exec.path` to the CLI, so a long-running, load-generating su
 would widen what a retained `auth_admin_keep` grant can reach. The harness samples
 unprivileged and asks the CLI for anything that needs privilege.
 
+## The X3D cache or frequency preference
+
+On dual-CCD X3D CPUs, where one CCD carries the stacked 3D V-Cache and the other a
+smaller L3, the kernel's `amd_x3d_vcache` driver exposes `amd_x3d_mode`: a scheduling
+preference the driver offers, `cache` to favour the larger-L3 CCD or `frequency` to favour
+the higher-frequency one. It is in scope like EPP. It changes no SMU limit, voltage or
+clock, it is written only when a profile sets `X3D_MODE`, and what the tool set is
+recorded in `/run/legion-powerctl/x3d-mode.env`. A later profile without the key restores
+the earlier mode only when the tool set it and it is still in force; a mode something else
+changed is left alone. The record is gone after a reboot. Whether the driver itself goes
+back to its module default at boot is a check in
+[the field test](FIELD-TEST.md#f13-amd-x3d-map-and-preference), not a claim.
+
+The CCD map that `doctor` and `status` print, which CPUs share which L3, is read only,
+from the kernel's cache topology in sysfs. It is there so a VM or a game can be pinned by
+hand, as [TUNING.md](TUNING.md#11-pinning-a-vm-to-the-frequency-ccd) describes; the tool
+itself pins nothing.
+
 ## What this will not become
 
 No fan EC writes, no GPU limit beyond the driver's own range or interface, no voltage
 or clock offsets, no Lenovo cTGP or PPAB writes, no persistence-mode changes, no VBIOS
-changes, and no resident daemon or periodic enforcement. Those carry different risk and
+changes, no CPU pinning, cpusets or CPU isolation, and no resident daemon or periodic
+enforcement. Those carry different risk and
 support characteristics and should not hide behind a generic CPU-limit profile.
 
 A reapply after resume and after an AC adapter change now ships, but only as an explicit

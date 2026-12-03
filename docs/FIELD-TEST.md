@@ -987,3 +987,170 @@ reads: no `nvidia-smi` write, no sysfs write and no `systemctl` change.
   new boot, so the row compares the new BIOS with itself; it reads
   `no apply in this boot has recorded it` until an apply runs.
   Record: M12.
+
+## F13. AMD X3D map and preference
+
+These items check assumptions the X3D support was built on; none of them is verified on
+this machine, so treat each as a claim to confirm or refute. The CPU lists and L3 sizes
+named here are the layout expected on a Ryzen 9 9955HX3D, an example to check, never a
+fact: take your own from the `CCD-map` row. The mode changes only through a profile apply;
+nothing here writes sysfs by hand. Run this section before F10, with `AC_PROFILE` and
+`BATTERY_PROFILE` unset (F8.2) and the resume reapply off (F7.8). `<daily>` is your daily
+profile, the boot profile, which sets no `X3D_MODE`; `<C>` and `<F>` are the first CPU of
+the cache list and of the frequency list in the `CCD-map` row.
+
+- [ ] F13.1 Check that the firmware exposes the device and that the driver binds:
+
+  ```bash
+  ls /sys/bus/acpi/devices/ | grep AMDI0101
+  ls /sys/bus/platform/drivers/amd_x3d_vcache/
+  uname -r
+  legion-powerctl doctor
+  ```
+
+  Expect: an `AMDI0101:` entry in both lists, and an `OK` `X3D-mode` row reading
+  `<mode>, the driver's current preference; the active profile leaves it untouched`.
+  That mode is `<prior>` below. Without the device or the driver the row reads
+  `not available: the amd_x3d_vcache driver is not bound (it needs kernel 6.13 or newer and firmware that exposes the AMDI0101 device); X3D_MODE would be skipped`,
+  and F13.4 to F13.9 can only record that the key is skipped.
+  Record: M13.
+- [ ] F13.2 Compare the L3 topology with the `CCD-map` row. The first line shows which cache
+  index reads level 3; if it is not `index3`, use its number in the second:
+
+  ```bash
+  grep -H . /sys/devices/system/cpu/cpu0/cache/index*/level
+  grep -H . /sys/devices/system/cpu/cpu*/cache/index3/size /sys/devices/system/cpu/cpu*/cache/index3/shared_cpu_list
+  lscpu -C
+  cat /sys/devices/system/cpu/online /sys/devices/system/cpu/smt/active
+  legion-powerctl doctor
+  legion-powerctl status --json
+  ```
+
+  Expect: the row reads
+  `cache CCD (<size> L3): CPUs <list>; frequency CCD (<size> L3): CPUs <list>`, with the
+  lists the `shared_cpu_list` files print and the sizes the `size` files print (`K` divided
+  by 1024 for MB), matching the L3 column of `lscpu -C`; `x3d.cache_cpus` and
+  `x3d.frequency_cpus` in `status --json` are the same lists. The example to check is
+  `0-7,16-23` sharing 96 MB and `8-15,24-31` sharing 32 MB. With SMT off or CPUs offline,
+  the lists hold only the CPUs the kernel lists. When the row reads anything else, such as
+  `no 3D V-Cache split; L3 groups: <groups>`, copy it as printed.
+  Record: M13.
+- [ ] F13.3 Read which CCD clocks higher, and the preferred-core rankings in the mode the
+  driver holds now:
+
+  ```bash
+  cat /sys/devices/system/cpu/amd_pstate/status /sys/devices/system/cpu/amd_pstate/prefcore
+  grep -H . /sys/devices/system/cpu/cpu<C>/cpufreq/cpuinfo_max_freq /sys/devices/system/cpu/cpu<F>/cpufreq/cpuinfo_max_freq
+  grep -H . /sys/devices/system/cpu/cpu<C>/cpufreq/amd_pstate_prefcore_ranking /sys/devices/system/cpu/cpu<F>/cpufreq/amd_pstate_prefcore_ranking
+  legion-powerctl status
+  ```
+
+  Expect: record each value and the mode at the end of the `X3D:` line. The label
+  "frequency CCD" assumes `cpu<F>` has the higher `cpuinfo_max_freq`, and the mode is
+  assumed to steer only through these rankings, so a missing file is a finding too.
+  Record: M13.
+- [ ] F13.4 Set `cache` through a probe profile with the limits of your daily profile, read
+  it back, and repeat the F13.3 rankings. If F13.1 read `cache`, use
+  `--x3d-mode frequency` and swap the two modes in what follows:
+
+  ```bash
+  legion-powerctl show <daily>
+  sudo legion-powerctl configure x3d-probe --stapm W --slow W --fast W --temp C --x3d-mode cache --apply
+  cat /sys/bus/platform/drivers/amd_x3d_vcache/AMDI0101:*/amd_x3d_mode
+  legion-powerctl status
+  legion-powerctl status --json
+  grep -H . /sys/devices/system/cpu/cpu<C>/cpufreq/amd_pstate_prefcore_ranking /sys/devices/system/cpu/cpu<F>/cpufreq/amd_pstate_prefcore_ranking
+  ```
+
+  Expect: `AMD X3D mode: cache (the scheduler prefers the larger-L3 CCD)`, then
+  `Profile 'x3d-probe' applied successfully.`; the attribute reads `cache`; the `X3D:`
+  line ends `mode cache (set by legion-powerctl, was <prior>)`; `x3d.mode` is `cache` and
+  `x3d.mode_set` is `{"mode":"cache","prior":"<prior>","set_at":"<time>"}`. Record
+  whether the two rankings changed order against F13.3.
+  Record: M13.
+- [ ] F13.5 With `cache` still set, suspend and resume once:
+
+  ```bash
+  legion-powerctl status
+  systemctl suspend
+  # resume, then:
+  cat /sys/bus/platform/drivers/amd_x3d_vcache/AMDI0101:*/amd_x3d_mode
+  legion-powerctl status
+  ```
+
+  Expect: `Reapply on:      <events>` reading `off` before the suspend (with the reapply on,
+  the resume applies the boot profile, which restores the mode, and the item says nothing
+  about the driver). Record whether the attribute still reads `cache` after the resume, and
+  whether the `X3D:` line still ends `mode cache (set by legion-powerctl, was <prior>)`.
+  Record: M13.
+- [ ] F13.6 Compare the SMU limits before and after a mode switch, restoring the mode by
+  applying your daily profile:
+
+  ```bash
+  sudo legion-powerctl doctor
+  sudo legion-powerctl apply <daily>
+  cat /sys/bus/platform/drivers/amd_x3d_vcache/AMDI0101:*/amd_x3d_mode
+  grep X3D_ /run/legion-powerctl/last-apply.env
+  sudo legion-powerctl doctor
+  ```
+
+  Expect: the first doctor has a `WARN` `X3D-mode` row reading
+  `cache is still set by an earlier apply; applying '<daily>' restores <prior>` and a
+  `Limits` row reading `in force: <stapm>/<slow>/<fast> W, <temp> C`. The apply prints
+  `AMD X3D mode restored to <prior>.`; the attribute reads `<prior>`; the record holds
+  `X3D_MODE_APPLIED=restored`. The second doctor's `X3D-mode` row reads
+  `<prior>, the driver's current preference; the active profile leaves it untouched`, and
+  its `Limits` row the same figures as the first; any other difference between the two
+  `Limits` rows is a finding.
+  Record: M13.
+- [ ] F13.7 Check that a reboot clears the record: set the mode again, reboot with your daily
+  profile still the boot profile, and read again:
+
+  ```bash
+  sudo legion-powerctl apply x3d-probe
+  ls /run/legion-powerctl/
+  # reboot, then:
+  ls /run/legion-powerctl/
+  cat /sys/bus/platform/drivers/amd_x3d_vcache/AMDI0101:*/amd_x3d_mode
+  legion-powerctl status --json
+  ```
+
+  Expect: `x3d-mode.env` is listed before the reboot and not after it, and `x3d.mode_set`
+  is `null`. Record what the attribute reads after the reboot beside `<prior>`; the
+  assumption is that the driver goes back to its module default at boot.
+  Record: M13.
+- [ ] F13.8 Check that the boot apply reaches the driver: make the probe the boot profile,
+  enable boot persistence, reboot, and read:
+
+  ```bash
+  sudo legion-powerctl select x3d-probe
+  sudo legion-powerctl enable
+  # reboot, then:
+  journalctl -b -u legion-powerctl.service --no-pager
+  cat /sys/bus/platform/drivers/amd_x3d_vcache/AMDI0101:*/amd_x3d_mode
+  grep X3D_ /run/legion-powerctl/last-apply.env
+  ```
+
+  Expect: the journal shows `Boot apply: profile 'x3d-probe'`, then
+  `AMD X3D mode: cache (the scheduler prefers the larger-L3 CCD)` or
+  `AMD X3D mode: cache (already set)`; the attribute reads `cache`; the record holds
+  `X3D_MODE_APPLIED=yes`. If the journal instead shows
+  `X3D_MODE=cache was skipped: the amd_x3d_vcache driver is not bound (it needs kernel 6.13 or newer and firmware that exposes the AMDI0101 device); the CPU limits still apply.`
+  with `X3D_MODE_APPLIED=unsupported` while the attribute exists, the driver bound after
+  the boot unit ran; copy the lines. Changing the boot unit's order is the owner's call,
+  not part of this check.
+  Record: M13.
+- [ ] F13.9 Put boot back on your daily profile and delete the probe:
+
+  ```bash
+  sudo legion-powerctl select <daily> --apply
+  sudo legion-powerctl delete x3d-probe
+  legion-powerctl status
+  ```
+
+  Expect: `AMD X3D mode restored to <mode>.`, naming the mode F13.7 read after the reboot;
+  `Active profile:` names your daily profile, and the `X3D:` line ends with that mode.
+  If F13.8 printed `AMD X3D mode: cache (already set)`, the tool recorded nothing, so no
+  restore line is printed and the `X3D:` line still ends with `mode cache`.
+  Whether boot persistence stays is decided in F10.2.
+  Record: M13.

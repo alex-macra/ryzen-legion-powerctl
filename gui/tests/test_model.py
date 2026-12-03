@@ -201,7 +201,7 @@ class ParseDoctorTest(unittest.TestCase):
         self.assertEqual(report.failures, 0)
         self.assertEqual(report.warnings, 3)
         self.assertEqual(report.exit_code, 0)
-        self.assertEqual(len(report.lines), 30)
+        self.assertEqual(len(report.lines), 32)
         smu = next(line for line in report.lines if line.label == "SMU-backend")
         self.assertEqual(smu.status, "WARN")
         self.assertIn("/dev/mem", smu.detail)

@@ -284,3 +284,30 @@ Status: not run
 | F12.6 `Fans` row at idle | | |
 | F12.6 `Fans` row under load | | |
 | F12.7 `BIOS_` keys in `last-apply.env` and the `BIOS` row | | |
+
+## M13. AMD X3D map and preference
+
+Status: not run
+
+Every row here tests an assumption the X3D support was built on, not a verified fact. A
+result that refutes one is as useful as one that confirms it.
+
+| Check | Result | Notes |
+|---|---|---|
+| F13.1 `AMDI0101` and the `amd_x3d_vcache` driver, and `uname -r` | | |
+| F13.1 `X3D-mode` row | | |
+| F13.2 Cache index whose `level` reads 3 | | |
+| F13.2 L3 sizes and lists against `lscpu -C` and the `CCD-map` row | | |
+| F13.2 Online CPUs and SMT | | |
+| F13.3 `amd_pstate` status and `prefcore` | | |
+| F13.3 `cpuinfo_max_freq`, one CPU per CCD | | |
+| F13.3 Prefcore rankings in the mode found | | |
+| F13.4 Set line, attribute and `x3d.mode_set` | | |
+| F13.4 Prefcore rankings in the mode set | | |
+| F13.5 Attribute and `X3D:` line after a resume | | |
+| F13.6 `X3D-mode` row and `Limits` row before the restore | | |
+| F13.6 Restore line, attribute and `X3D_MODE_APPLIED` | | |
+| F13.6 `Limits` row after the restore | | |
+| F13.7 Record and attribute after a reboot | | |
+| F13.8 Boot journal, attribute and `X3D_MODE_APPLIED` | | |
+| F13.9 Back on the daily profile | | |

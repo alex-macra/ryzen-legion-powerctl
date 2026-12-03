@@ -138,8 +138,9 @@ assert profiles["dev"] == {
     "stapm_w": 55, "slow_w": 60, "fast_w": 70, "temp_c": 80,
     "power_profile": "balanced", "min_freq_mhz": "stock", "max_freq_mhz": "stock",
     "boost": "on", "epp": "balance_performance",
-    "gpu_power_limit_w": None, "gpu_clock_max_mhz": None,
+    "gpu_power_limit_w": None, "gpu_clock_max_mhz": None, "x3d_mode": None,
 }, profiles["dev"]
+assert isinstance(doc["x3d"], dict) and list(doc)[list(doc).index("cpu_epp") + 1] == "x3d", doc
 assert profiles["unknown"] == {"name": "unknown", "active": False, "valid": False}, profiles
 assert profiles["esc"]["description"] == sys.argv[2], profiles
 ' "$json_out" 'He said "hi" and used a \ backslash'
@@ -495,6 +496,7 @@ assert_completion 'balanced' 'the --power-profile enum is not offered' legion-po
 assert_completion 'unchanged' 'the --boost enum is not offered' legion-powerctl apply --boost ''
 assert_completion '--gpu-power-limit' 'configure offers no --gpu-power-limit' legion-powerctl configure dev --
 assert_completion '--gpu-clock-max' 'configure offers no --gpu-clock-max' legion-powerctl configure dev --
+assert_completion '--x3d-mode' 'configure offers no --x3d-mode' legion-powerctl configure dev --
 assert_completion '--event' 'apply offers no --event' legion-powerctl apply --
 assert_completion 'resume' 'the --event values are not offered' legion-powerctl apply --event ''
 assert_completion 'ac' 'the --event values are not offered' legion-powerctl apply --event ''
@@ -618,7 +620,7 @@ cli_enum() { sed -n "s/^readonly -a $1=(\(.*\))\$/\1/p" "$CLI"; }
 usage_text="$(run_cli help)"
 bash_completion="$(<"$ROOT_DIR/completions/legion-powerctl.bash")"
 fish_completion="$(<"$ROOT_DIR/completions/legion-powerctl.fish")"
-for enum in POWER_PROFILE_VALUES BOOST_VALUES EPP_VALUES REAPPLY_EVENTS; do
+for enum in POWER_PROFILE_VALUES BOOST_VALUES EPP_VALUES REAPPLY_EVENTS X3D_MODE_VALUES; do
     enum_values="$(cli_enum "$enum")"
     [[ -n "$enum_values" ]] || {
         printf 'FAIL: could not read %s out of the CLI\n' "$enum" >&2
@@ -648,12 +650,12 @@ declared_keys_text="$(printf '%s\n' "${declared_keys[@]}")"
 assert_contains 'STAPM_W' "$declared_keys_text" 'PROFILE_KEYS could not be read out of the CLI'
 
 run_cli configure keytable --stapm 50 --slow 55 --fast 60 --temp 80 >/dev/null
-written_keys="$(grep -o '^[A-Z_]*=' "$PROFILES/keytable.conf" | tr -d '=' | grep -v '^DESCRIPTION$')"
+written_keys="$(grep -o '^[A-Z0-9_]*=' "$PROFILES/keytable.conf" | tr -d '=' | grep -v '^DESCRIPTION$')"
 assert_eq "$declared_keys_text" "$written_keys" \
     'a written profile no longer carries exactly PROFILE_KEYS, in order'
 
 run_cli apply keytable >/dev/null
-state_keys="$(grep -o '^[A-Z_]*=' "$STATE/last-apply.env" | tr -d '=' | grep -vE '^(PROFILE|RESULT|VERIFIED|BOOST_APPLIED|GPU_POWER_APPLIED|GPU_CLOCK_APPLIED|TRIGGER|BIOS_VERSION|BIOS_DATE|APPLIED_AT)$')"
+state_keys="$(grep -o '^[A-Z0-9_]*=' "$STATE/last-apply.env" | tr -d '=' | grep -vE '^(PROFILE|RESULT|VERIFIED|BOOST_APPLIED|GPU_POWER_APPLIED|GPU_CLOCK_APPLIED|X3D_MODE_APPLIED|TRIGGER|BIOS_VERSION|BIOS_DATE|APPLIED_AT)$')"
 assert_eq "$declared_keys_text" "$state_keys" \
     'last-apply.env no longer carries exactly PROFILE_KEYS, in order'
 

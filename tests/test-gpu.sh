@@ -640,7 +640,7 @@ assert doc["gpu_set"]["power_limit_w"] == 150 and doc["gpu_set"]["clock_max_mhz"
 assert doc["gpu_set"]["bus_id"] == "00000000:01:00.0" and doc["gpu_set"]["set_at"], doc["gpu_set"]
 profiles = {p["name"]: p for p in doc["profiles"]}
 assert profiles["gpu"]["gpu_power_limit_w"] == 150 and profiles["gpu"]["gpu_clock_max_mhz"] == 1800, profiles["gpu"]
-assert list(profiles["gpu"])[-3:] == ["epp", "gpu_power_limit_w", "gpu_clock_max_mhz"], list(profiles["gpu"])
+assert list(profiles["gpu"])[-4:] == ["epp", "gpu_power_limit_w", "gpu_clock_max_mhz", "x3d_mode"], list(profiles["gpu"])
 assert profiles["quiet"]["gpu_power_limit_w"] is None and profiles["quiet"]["gpu_clock_max_mhz"] is None
 last = doc["last_apply"]
 assert (last["gpu_power_applied"], last["gpu_clock_applied"]) == ("yes", "accepted"), last

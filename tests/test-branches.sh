@@ -2556,8 +2556,8 @@ case_doctor_and_status_report_the_nvidia_gpu_read_only() {
     assert_doctor_line OK GPU-firmware \
         'lenovo-wmi-gamezone loaded; lenovo-wmi-other: 3 attributes, none for the GPU; read only' "$report" \
         'doctor did not report the Lenovo firmware attributes'
-    assert_eq 'Limits GPU GPU-services GPU-power-limit GPU-clocks GPU-mode GPU-outputs GPU-firmware GPU-limits Platform-profile BIOS Charger Fans systemd' \
-        "$(sed -n 's/^\(OK\|WARN\|FAIL\) *\([^ ]*\) .*/\2/p' <<<"$report" | grep -A13 '^Limits$' | tr '\n' ' ' | sed 's/ $//')" \
+    assert_eq 'Limits CCD-map X3D-mode GPU GPU-services GPU-power-limit GPU-clocks GPU-mode GPU-outputs GPU-firmware GPU-limits Platform-profile BIOS Charger Fans systemd' \
+        "$(sed -n 's/^\(OK\|WARN\|FAIL\) *\([^ ]*\) .*/\2/p' <<<"$report" | grep -A15 '^Limits$' | tr '\n' ' ' | sed 's/ $//')" \
         'the GPU rows are not one block between Limits and systemd'
 
     json="$(run_cli status --json)"

@@ -126,7 +126,10 @@ sidebar because those are what it acts on.
 5. Apply optional CPUFreq range changes after boost, so `stock` can use the
    hardware maximum exposed for the selected boost state.
 6. Apply the optional EPP preference.
-7. Record a small runtime status file after success.
+7. Apply the optional AMD X3D cache or frequency preference, recording in
+   `/run/legion-powerctl/x3d-mode.env` what it set, so that a later profile restores
+   only that.
+8. Record a small runtime status file after success.
 
 The power-profile request is nonfatal because desktop implementations differ. Missing RyzenAdj is fatal because the central power limits cannot be applied without it.
 

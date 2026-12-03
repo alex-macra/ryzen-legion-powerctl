@@ -39,6 +39,8 @@ GPU_PCI="$PCI_DEVICES/0000:01:00.0"
 IGPU_PCI="$PCI_DEVICES/0000:06:00.0"
 DRM="$FAKE_ROOT/sys/class/drm"
 FW_ATTRS="$FAKE_ROOT/sys/class/firmware-attributes"
+X3D_DRIVER="$FAKE_ROOT/sys/bus/platform/drivers/amd_x3d_vcache"
+X3D_ATTR="$FAKE_ROOT/sys/devices/platform/AMDI0101:00/amd_x3d_mode"
 FAKE_EXTRA_POLICIES="${LEGION_FAKE_EXTRA_POLICIES:-0}"
 FAKE_BOOST_SHAPE="${LEGION_FAKE_BOOST_SHAPE:-amd-pstate-611}"
 
@@ -176,6 +178,39 @@ fake_add_smu_interface() {
     : > "$SMU_SYSFS_DIR/smn"
     : > "$SMU_SYSFS_DIR/pm_table_size"
     : > "$SMU_SYSFS_DIR/pm_table"
+}
+
+# The L3 map of a dual-CCD X3D part as a model, not a recorded reading: CPUs 0-31, core
+# n % 16, CCD core / 8, so each CCD holds 8 cores and their SMT siblings. split gives CCD 0
+# the larger L3; uniform gives both the same. cpu0 keeps its cpufreq link.
+fake_add_l3_topology() {
+    local shape="$1" n core ccd dir
+    local -a sizes=(98304K 32768K) lists=('0-7,16-23' '8-15,24-31')
+    case "$shape" in
+        split) ;;
+        uniform) sizes=(32768K 32768K) ;;
+        *) printf 'fake_add_l3_topology: unknown shape %s\n' "$shape" >&2; return 1 ;;
+    esac
+    for (( n = 0; n < 32; n++ )); do
+        core=$(( n % 16 )) ccd=$(( n % 16 / 8 )) dir="$SYSFS/cpu$n/cache"
+        mkdir -p "$dir/index2" "$dir/index3"
+        printf '2\n' > "$dir/index2/level"
+        printf 'Unified\n' > "$dir/index2/type"
+        printf '1024K\n' > "$dir/index2/size"
+        printf '%s,%s\n' "$core" "$(( core + 16 ))" > "$dir/index2/shared_cpu_list"
+        printf '3\n' > "$dir/index3/level"
+        printf 'Unified\n' > "$dir/index3/type"
+        printf '%s\n' "${sizes[ccd]}" > "$dir/index3/size"
+        printf '%s\n' "${lists[ccd]}" > "$dir/index3/shared_cpu_list"
+    done
+}
+
+# The amd_x3d_vcache driver bound to AMDI0101:00, its mode MODE (default frequency); the
+# driver entry is the relative device symlink sysfs has.
+fake_add_x3d_driver() {
+    mkdir -p "${X3D_ATTR%/*}" "$X3D_DRIVER"
+    printf '%s\n' "${1:-frequency}" > "$X3D_ATTR"
+    ln -sfn ../../../../devices/platform/AMDI0101:00 "$X3D_DRIVER/AMDI0101:00"
 }
 
 FAKE_CLI="$FIXTURE_REPO/bin/legion-powerctl"
@@ -590,6 +625,7 @@ FAKE_ENV=(
     LEGION_POWERCTL_ACPI_PLATFORM_PROFILE="$ACPI_PLATFORM_PROFILE"
     LEGION_POWERCTL_PLATFORM_PROFILE_ROOT="$PLATFORM_PROFILES"
     LEGION_POWERCTL_HWMON_ROOT="$HWMON"
+    LEGION_POWERCTL_X3D_DRIVER_DIR="$X3D_DRIVER"
     LEGION_POWERCTL_BOOT_ID_PATH="$FAKE_ROOT/boot_id"
     LEGION_POWERCTL_RYZENADJ_BIN="$FAKEBIN/ryzenadj"
     LEGION_POWERCTL_POWERPROFILESCTL_BIN="$FAKEBIN/powerprofilesctl"

@@ -42,6 +42,7 @@ readonly POWER_SUPPLY_ROOT="${LEGION_POWERCTL_POWER_SUPPLY_ROOT:-/sys/class/powe
 readonly ACPI_PLATFORM_PROFILE="${LEGION_POWERCTL_ACPI_PLATFORM_PROFILE:-/sys/firmware/acpi/platform_profile}"
 readonly PLATFORM_PROFILE_ROOT="${LEGION_POWERCTL_PLATFORM_PROFILE_ROOT:-/sys/class/platform-profile}"
 readonly HWMON_ROOT="${LEGION_POWERCTL_HWMON_ROOT:-/sys/class/hwmon}"
+readonly X3D_DRIVER_DIR="${LEGION_POWERCTL_X3D_DRIVER_DIR:-/sys/bus/platform/drivers/amd_x3d_vcache}"
 readonly MODULES_LOAD_CONF="${LEGION_POWERCTL_MODULES_LOAD_CONF:-/etc/modules-load.d/legion-powerctl.conf}"
 readonly SMU_BLACKLIST_FILE="${LEGION_POWERCTL_SMU_BLACKLIST_FILE:-/etc/modprobe.d/legion-powerctl-no-ryzen-smu.conf}"
 readonly GUI_LAUNCHER="${LEGION_POWERCTL_GUI_LAUNCHER:-/usr/bin/legion-powerctl-gui}"
@@ -68,13 +69,13 @@ readonly MAX_GPU_CLOCK_MHZ=10000
 readonly -a PROFILE_KEYS=(
     STAPM_W SLOW_W FAST_W TEMP_C
     POWER_PROFILE MIN_FREQ_MHZ MAX_FREQ_MHZ BOOST EPP
-    GPU_POWER_LIMIT GPU_CLOCK_MAX
+    GPU_POWER_LIMIT GPU_CLOCK_MAX X3D_MODE
 )
 
 readonly -a STOCK_LIMIT_KEYS=(STAPM_W SLOW_W FAST_W TEMP_C)
 
 readonly -a LAST_APPLY_KEYS=(
-    PROFILE RESULT VERIFIED BOOST_APPLIED GPU_POWER_APPLIED GPU_CLOCK_APPLIED TRIGGER
+    PROFILE RESULT VERIFIED BOOST_APPLIED GPU_POWER_APPLIED GPU_CLOCK_APPLIED X3D_MODE_APPLIED TRIGGER
     BIOS_VERSION BIOS_DATE "${PROFILE_KEYS[@]}" APPLIED_AT
 )
 
@@ -83,12 +84,13 @@ readonly -a REAPPLY_EVENTS=(resume ac)
 readonly -a LIVE_LIMITS_KEYS=(PROFILE APPLIED_AT STATE DETAIL CHECKED_AT)
 readonly -a LIVE_RECORD_STATES=(in_force reverted not_in_force partly_read)
 readonly -a GPU_RECORD_KEYS=(BUS_ID POWER_LIMIT_W POWER_LIMIT_PRIOR_W CLOCK_MAX_MHZ SET_AT)
+readonly -a X3D_RECORD_KEYS=(MODE PRIOR SET_AT)
 
 declare -rA PROFILE_KEY_UNSET=(
     [STAPM_W]="" [SLOW_W]="" [FAST_W]="" [TEMP_C]=""
     [POWER_PROFILE]=unchanged [MIN_FREQ_MHZ]=unchanged [MAX_FREQ_MHZ]=unchanged
     [BOOST]=unchanged [EPP]=unchanged
-    [GPU_POWER_LIMIT]="" [GPU_CLOCK_MAX]=""
+    [GPU_POWER_LIMIT]="" [GPU_CLOCK_MAX]="" [X3D_MODE]=""
 )
 
 declare -rA CONFIGURE_FLAG_VAR=(
@@ -97,11 +99,13 @@ declare -rA CONFIGURE_FLAG_VAR=(
     [--min-mhz]=MIN_FREQ_MHZ [--max-mhz]=MAX_FREQ_MHZ
     [--boost]=BOOST [--epp]=EPP [--description]=PROFILE_DESCRIPTION
     [--gpu-power-limit]=GPU_POWER_LIMIT [--gpu-clock-max]=GPU_CLOCK_MAX
+    [--x3d-mode]=X3D_MODE
 )
 
 readonly -a POWER_PROFILE_VALUES=(balanced performance power-saver unchanged)
 readonly -a BOOST_VALUES=(on off unchanged)
 readonly -a EPP_VALUES=(performance balance_performance balance_power power unchanged)
+readonly -a X3D_MODE_VALUES=(cache frequency)
 
 if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
     readonly C_BOLD=$'\033[1m'
@@ -156,6 +160,8 @@ Configure options:
                             driver's range; '' leaves the GPU untouched
   --gpu-clock-max MHz       NVIDIA graphics clock cap in whole MHz, within the
                             driver's range; '' leaves the GPU untouched
+  --x3d-mode MODE           AMD X3D scheduling preference: cache or frequency;
+                            '' leaves it untouched
   --description TEXT        Human-readable profile description
   --select                  Make this the active boot profile
   --apply                   Apply immediately after saving
@@ -644,6 +650,7 @@ set_profile_defaults() {
     EPP=unchanged
     GPU_POWER_LIMIT=""
     GPU_CLOCK_MAX=""
+    X3D_MODE=""
     PROFILE_DESCRIPTION=""
 }
 
@@ -755,6 +762,8 @@ validate_profile() {
         { is_uint "$GPU_CLOCK_MAX" && (( GPU_CLOCK_MAX >= MIN_GPU_CLOCK_MHZ && GPU_CLOCK_MAX <= MAX_GPU_CLOCK_MHZ )); } || \
             die "GPU_CLOCK_MAX must be empty (leave the GPU untouched) or whole MHz from ${MIN_GPU_CLOCK_MHZ} to ${MAX_GPU_CLOCK_MHZ} (got '$GPU_CLOCK_MAX')."
     fi
+    [[ -z "$X3D_MODE" ]] || in_list "$X3D_MODE" "${X3D_MODE_VALUES[@]}" || \
+        die "X3D_MODE must be empty (leave the X3D preference untouched), cache or frequency (got '$X3D_MODE')."
 
     valid_description "$PROFILE_DESCRIPTION" || \
         die "DESCRIPTION must be one line with no control characters (tab, newline, carriage return)."
@@ -904,6 +913,7 @@ Boost:           $BOOST
 EPP:             $EPP
 GPU power limit: $gpu_power
 GPU clock max:   $gpu_clock
+X3D mode:        ${X3D_MODE:-untouched}
 EOF_PROFILE
 }
 
@@ -1458,6 +1468,7 @@ write_state() {
         printf 'BOOST_APPLIED=%s\n' "${BOOST_APPLIED:-unchanged}"
         printf 'GPU_POWER_APPLIED=%s\n' "${GPU_POWER_APPLIED:-unchanged}"
         printf 'GPU_CLOCK_APPLIED=%s\n' "${GPU_CLOCK_APPLIED:-unchanged}"
+        printf 'X3D_MODE_APPLIED=%s\n' "${X3D_MODE_APPLIED:-unchanged}"
         printf 'TRIGGER=%s\n' "$APPLY_TRIGGER"
         printf 'BIOS_VERSION=%s\n' "$PF_BIOS_VERSION"
         printf 'BIOS_DATE=%s\n' "$PF_BIOS_DATE"
@@ -1628,11 +1639,13 @@ apply_loaded_profile() {
     GPU_PROBLEMS=""
     GPU_POWER_APPLIED=unchanged
     GPU_CLOCK_APPLIED=unchanged
+    X3D_MODE_APPLIED=unchanged
     apply_power_profile "$dry_run"
     apply_ryzenadj "$dry_run"
     apply_boost "$dry_run"
     apply_frequency_limits "$dry_run"
     apply_epp "$dry_run"
+    apply_x3d "$dry_run" "$profile"
     apply_gpu "$dry_run" "$profile"
     if [[ "$recovery" == 1 ]]; then
         local -a incomplete=()
@@ -1722,6 +1735,9 @@ cmd_repair() {
     if gpu_record_read && [[ -n "$GR_POWER$GR_CLOCK" ]]; then
         info "Repair plan: NVIDIA GPU limits this tool set are restored to the driver defaults."
     fi
+    if x3d_record_read && [[ -n "$XR_MODE" ]]; then
+        info "Repair plan: the X3D mode this tool set is restored to $XR_PRIOR."
+    fi
     if (( unload == 1 )); then
         info "Repair plan: unload the incomplete ryzen_smu module, then disable its automatic loading after a successful apply."
     elif (( recover_smu == 1 )); then
@@ -1739,7 +1755,7 @@ cmd_repair() {
     chmod 0700 "$LIB_DIR/backups"
     backup="$(mktemp -d "$LIB_DIR/backups/repair-XXXXXXXX")"
     for file in "$path" "$CONFIG_FILE" "$STATE_DIR/last-apply.env" "$STATE_DIR/gpu-limits.env" \
-            "$MODULES_LOAD_CONF" "$SMU_BLACKLIST_FILE"; do
+            "$STATE_DIR/x3d-mode.env" "$MODULES_LOAD_CONF" "$SMU_BLACKLIST_FILE"; do
         [[ -f "$file" ]] || continue
         cp -p -- "$file" "$backup/${file##*/}"
     done
@@ -2860,6 +2876,402 @@ gpu_status_text() {
     esac
 }
 
+# The AMD X3D cache or frequency preference. The amd_x3d_vcache driver's amd_x3d_mode is a
+# scheduling hint, not a limit: only cache or frequency is ever written, under the lock,
+# and only when a profile sets X3D_MODE. What this tool set lives in
+# $STATE_DIR/x3d-mode.env, volatile like the driver state it describes, so a later profile
+# without the key undoes only that, and never a mode someone else chose after it.
+readonly X3D_ABSENT_REASON='the amd_x3d_vcache driver is not bound (it needs kernel 6.13 or newer and firmware that exposes the AMDI0101 device)'
+X3D_PATH="" X3D_LIVE="" X3D_STATE="" X3D_REASON=""
+XR_MODE="" XR_PRIOR="" XR_SET_AT=""
+
+# Sets NAME to the first line of FILE without control characters, and fails when FILE
+# cannot be read. Builtins only.
+x3d_read_line() {
+    local _x3d_line=""
+    [[ -r "$2" ]] || return 1
+    { IFS= read -r _x3d_line || true; } 2>/dev/null < "$2" || return 1
+    printf -v "$1" '%s' "${_x3d_line//[[:cntrl:]]/}"
+}
+
+# Sets X3D_PATH, X3D_LIVE, X3D_STATE (ok, absent or unusable) and X3D_REASON from the one
+# AMDI0101 amd_x3d_mode attribute under X3D_DRIVER_DIR. It reads and never writes.
+x3d_probe() {
+    local LC_ALL=C dev value=""
+    local -a x3d_files=()
+    X3D_PATH="" X3D_LIVE="" X3D_STATE=absent X3D_REASON="$X3D_ABSENT_REASON"
+    for dev in "$X3D_DRIVER_DIR"/AMDI0101:*; do
+        if [[ -e "$dev/amd_x3d_mode" || -L "$dev/amd_x3d_mode" ]]; then x3d_files+=("$dev/amd_x3d_mode"); fi
+    done
+    (( ${#x3d_files[@]} > 0 )) || return 0
+    X3D_STATE=unusable
+    if (( ${#x3d_files[@]} > 1 )); then
+        X3D_REASON="more than one amd_x3d_vcache device"
+        return 0
+    fi
+    X3D_PATH="${x3d_files[0]}"
+    if ! regular_file "$X3D_PATH" || ! x3d_read_line value "$X3D_PATH"; then
+        X3D_REASON="$X3D_PATH is not a regular readable sysfs attribute"
+        return 0
+    fi
+    if ! in_list "$value" "${X3D_MODE_VALUES[@]}"; then
+        X3D_REASON="$X3D_PATH reads '${value:0:32}', not cache or frequency"
+        return 0
+    fi
+    X3D_STATE=ok X3D_LIVE="$value" X3D_REASON=""
+}
+
+# Sets XR_MODE, XR_PRIOR and XR_SET_AT from the record. Returns 0, with them empty, when
+# there is no record, and 1 when there is one this tool does not trust: a symlink, not a
+# regular file, unreadable, or a value of a shape it never writes.
+x3d_record_read() {
+    local LC_ALL=C file="$STATE_DIR/x3d-mode.env" records record
+    local at_re='^[0-9A-Za-z :+.-]{1,64}$'
+    local -A got=()
+    XR_MODE="" XR_PRIOR="" XR_SET_AT=""
+    [[ -e "$file" || -L "$file" ]] || return 0
+    records="$(state_records "$file" "${X3D_RECORD_KEYS[@]}")" || return 1
+    while IFS= read -r record; do
+        [[ -z "$record" ]] || got[${record%%=*}]="${record#*=}"
+    done <<<"$records"
+    in_list "${got[MODE]:-}" "${X3D_MODE_VALUES[@]}" || return 1
+    in_list "${got[PRIOR]:-}" "${X3D_MODE_VALUES[@]}" || return 1
+    [[ "${got[SET_AT]:-}" =~ $at_re ]] || return 1
+    XR_MODE="${got[MODE]}" XR_PRIOR="${got[PRIOR]}" XR_SET_AT="${got[SET_AT]}"
+}
+
+# Writes the record from XR_*, or removes it when XR_MODE is empty. Fails when the record
+# could not be stored.
+x3d_record_write() {
+    local file="$STATE_DIR/x3d-mode.env"
+    if [[ -z "$XR_MODE" ]]; then
+        [[ -e "$file" || -L "$file" ]] || return 0
+        if ! regular_file "$file"; then
+            warn "Could not remove $file: it is not a regular file, so status and later applies ignore it."
+        elif ! rm -f -- "$file"; then
+            warn "Could not remove $file; status may still show an X3D mode this tool no longer holds."
+        fi
+        return 0
+    fi
+    mkdir -p -- "$STATE_DIR" 2>/dev/null || return 1
+    atomic_write 0644 "$file" "$(printf 'MODE=%s\nPRIOR=%s\nSET_AT=%s' "$XR_MODE" "$XR_PRIOR" "$XR_SET_AT")"$'\n'
+}
+
+x3d_mode_meaning() {
+    if [[ "$1" == cache ]]; then
+        printf 'the scheduler prefers the larger-L3 CCD'
+    else
+        printf 'the scheduler prefers the higher-frequency CCD'
+    fi
+}
+
+# The set path for X3D_MODE=WANT, after the record was read. It never dies, and no outcome
+# changes the apply result: a refused or skipped mode is a warning.
+x3d_set() {
+    local dry_run="$1" want="$2" base readback="" rc=0
+    local old_mode="$XR_MODE" old_prior="$XR_PRIOR" old_set_at="$XR_SET_AT"
+    x3d_probe
+    if [[ "$X3D_STATE" != ok ]]; then
+        X3D_MODE_APPLIED=unsupported
+        warn "X3D_MODE=$want was skipped: $X3D_REASON; the CPU limits still apply."
+        return 0
+    fi
+    base="$X3D_LIVE"
+    [[ -z "$XR_MODE" || "$XR_MODE" != "$X3D_LIVE" ]] || base="$XR_PRIOR"
+    if [[ "$X3D_LIVE" == "$want" ]]; then
+        X3D_MODE_APPLIED=yes
+        info "AMD X3D mode: $want (already set)"
+        if [[ "$dry_run" != 1 && "$want" == "$base" ]]; then
+            XR_MODE=""
+            x3d_record_write || true
+        fi
+        return 0
+    fi
+    if [[ "$dry_run" == 1 ]]; then
+        try_write_sysfs 1 "$want" "$X3D_PATH"
+        return 0
+    fi
+    # Recorded before the write, so an apply interrupted after it still leaves the mode
+    # for the next apply to restore.
+    if [[ "$want" != "$base" ]]; then
+        XR_MODE="$want" XR_PRIOR="$base" XR_SET_AT="$(gpu_now)"
+        if ! x3d_record_write; then
+            XR_MODE="$old_mode" XR_PRIOR="$old_prior" XR_SET_AT="$old_set_at"
+            X3D_MODE_APPLIED=unavailable
+            warn "X3D_MODE=$want was skipped: it could not be recorded in $STATE_DIR/x3d-mode.env, so a later apply could not undo it; the CPU limits still apply."
+            return 0
+        fi
+    fi
+    try_write_sysfs 0 "$want" "$X3D_PATH" || rc=$?
+    x3d_read_line readback "$X3D_PATH" || readback=unreadable
+    if (( rc == 0 )) && [[ "$readback" == "$want" ]]; then
+        X3D_MODE_APPLIED=yes
+        info "AMD X3D mode: $want ($(x3d_mode_meaning "$want"))"
+        if [[ "$want" == "$base" ]]; then
+            XR_MODE=""
+            x3d_record_write || true
+        fi
+        return 0
+    fi
+    X3D_MODE_APPLIED=no
+    warn "X3D_MODE=$want did not take: $X3D_PATH reads '${readback:0:32}'; the CPU limits still apply."
+    XR_MODE="$old_mode" XR_PRIOR="$old_prior" XR_SET_AT="$old_set_at"
+    x3d_record_write || warn "Could not put $STATE_DIR/x3d-mode.env back to its state before this apply."
+}
+
+x3d_restore_failed() {
+    warn "Could not restore the X3D mode legion-powerctl set ($XR_MODE): $1; it stays until the next apply or a reboot."
+}
+
+# The restore path, with a trusted record and no X3D_MODE: PRIOR goes back only while the
+# mode this tool set is still the one in force.
+x3d_restore() {
+    local dry_run="$1" set_mode="$XR_MODE" readback="" rc=0
+    if [[ "$dry_run" == 1 ]]; then
+        printf 'DRY RUN: would restore the X3D mode to %s if it still reads %s\n' "$XR_PRIOR" "$XR_MODE"
+        return 0
+    fi
+    x3d_probe
+    if [[ "$X3D_STATE" != ok ]]; then
+        X3D_MODE_APPLIED=restore_failed
+        x3d_restore_failed "$X3D_REASON"
+        return 0
+    fi
+    if [[ "$X3D_LIVE" != "$set_mode" ]]; then
+        X3D_MODE_APPLIED=released
+        XR_MODE=""
+        x3d_record_write || true
+        info "The X3D mode reads $X3D_LIVE, changed outside legion-powerctl after it set $set_mode; left as it is."
+        return 0
+    fi
+    try_write_sysfs 0 "$XR_PRIOR" "$X3D_PATH" || rc=$?
+    x3d_read_line readback "$X3D_PATH" || readback=unreadable
+    if (( rc == 0 )) && [[ "$readback" == "$XR_PRIOR" ]]; then
+        X3D_MODE_APPLIED=restored
+        info "AMD X3D mode restored to $XR_PRIOR."
+        XR_MODE=""
+        x3d_record_write || true
+        return 0
+    fi
+    X3D_MODE_APPLIED=restore_failed
+    x3d_restore_failed "$X3D_PATH reads '${readback:0:32}'"
+}
+
+# The step after EPP. With no X3D_MODE and no trusted record, or for a legion-powerbench
+# scratch profile, it reads and writes nothing under the driver directory.
+apply_x3d() {
+    local dry_run="$1" profile="$2"
+    X3D_MODE_APPLIED=unchanged
+    if ! x3d_record_read; then
+        warn "Ignoring $STATE_DIR/x3d-mode.env: it is a symlink, not a regular file or not in the form this tool writes, so no X3D mode is restored from it."
+    fi
+    if [[ -n "$X3D_MODE" ]]; then
+        x3d_set "$dry_run" "$X3D_MODE"
+    elif [[ -n "$XR_MODE" && "$profile" != powerbench-* ]]; then
+        x3d_restore "$dry_run"
+    fi
+    return 0
+}
+
+# Sets X3D_LAYOUT (split, uniform, mixed or unreadable) and the L3 groups, ordered by their
+# lowest CPU, from the cpuN/cache/indexM whose level reads 3. Builtins only, and only a
+# CPU no group covers yet is opened; any malformed or overlapping entry leaves no group.
+X3D_LAYOUT="" X3D_CACHE_CPUS="" X3D_FREQ_CPUS="" X3D_CACHE_KB="" X3D_FREQ_KB=""
+X3D_GROUP_CPUS=() X3D_GROUP_KB=() X3D_GROUP_LOW=()
+x3d_map_probe() {
+    local LC_ALL=C dir cpu index level l3 size list part lo hi last n i j kb
+    local list_re='^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$'
+    local -a parts=() kbs=()
+    local -A covered=() mine=() seen_kb=()
+    X3D_LAYOUT=unreadable X3D_CACHE_CPUS="" X3D_FREQ_CPUS="" X3D_CACHE_KB="" X3D_FREQ_KB=""
+    X3D_GROUP_CPUS=() X3D_GROUP_KB=() X3D_GROUP_LOW=()
+    for dir in "$SYSFS_CPU_ROOT"/cpu[0-9]*; do
+        cpu="${dir##*/cpu}"
+        [[ "$cpu" =~ ^(0|[1-9][0-9]{0,3})$ ]] || continue
+        (( cpu < 8192 )) || continue
+        [[ -z "${covered[$cpu]:-}" ]] || continue
+        l3=""
+        for index in "$dir"/cache/index[0-9]*; do
+            nv_read_file level "$index/level"
+            if [[ "$level" == 3 ]]; then
+                l3="$index"
+                break
+            fi
+        done
+        [[ -n "$l3" ]] || continue
+        nv_read_file size "$l3/size"
+        nv_read_file list "$l3/shared_cpu_list"
+        if [[ ! "$size" =~ ^[0-9]{1,12}K$ || ! "$list" =~ $list_re ]]; then
+            x3d_map_clear
+            return 0
+        fi
+        IFS=, read -r -a parts <<<"$list"
+        mine=() last=-1
+        for part in "${parts[@]}"; do
+            lo="${part%%-*}" hi="${part##*-}"
+            if [[ ! "$lo" =~ ^[0-9]{1,4}$ || ! "$hi" =~ ^[0-9]{1,4}$ ]]; then
+                x3d_map_clear
+                return 0
+            fi
+            lo=$(( 10#$lo )) hi=$(( 10#$hi ))
+            if (( lo <= last || lo > hi || hi >= 8192 )); then
+                x3d_map_clear
+                return 0
+            fi
+            for (( n = lo; n <= hi; n++ )); do
+                if [[ -n "${covered[$n]:-}" ]]; then
+                    x3d_map_clear
+                    return 0
+                fi
+                covered[$n]=1 mine[$n]=1
+            done
+            last="$hi"
+        done
+        if [[ -z "${mine[$cpu]:-}" ]]; then
+            x3d_map_clear
+            return 0
+        fi
+        kb="${size%K}"
+        lo="${parts[0]%%-*}"
+        X3D_GROUP_CPUS+=("$list") X3D_GROUP_KB+=("$(( 10#$kb ))") X3D_GROUP_LOW+=("$(( 10#$lo ))")
+    done
+    (( ${#X3D_GROUP_CPUS[@]} > 0 )) || return 0
+    # Insertion sort by the lowest CPU: the glob visits cpu10 before cpu2.
+    for (( i = 1; i < ${#X3D_GROUP_CPUS[@]}; i++ )); do
+        for (( j = i; j > 0 && X3D_GROUP_LOW[j-1] > X3D_GROUP_LOW[j]; j-- )); do
+            list="${X3D_GROUP_CPUS[j]}" kb="${X3D_GROUP_KB[j]}" lo="${X3D_GROUP_LOW[j]}"
+            X3D_GROUP_CPUS[j]="${X3D_GROUP_CPUS[j-1]}" X3D_GROUP_KB[j]="${X3D_GROUP_KB[j-1]}"
+            X3D_GROUP_LOW[j]="${X3D_GROUP_LOW[j-1]}"
+            X3D_GROUP_CPUS[j-1]="$list" X3D_GROUP_KB[j-1]="$kb" X3D_GROUP_LOW[j-1]="$lo"
+        done
+    done
+    for kb in "${X3D_GROUP_KB[@]}"; do
+        [[ -n "${seen_kb[$kb]:-}" ]] || kbs+=("$kb")
+        seen_kb[$kb]=1
+    done
+    case "${#kbs[@]}" in
+        1) X3D_LAYOUT=uniform ;;
+        2)
+            X3D_LAYOUT=split X3D_CACHE_KB="${kbs[0]}" X3D_FREQ_KB="${kbs[1]}"
+            if (( kbs[1] > kbs[0] )); then X3D_CACHE_KB="${kbs[1]}" X3D_FREQ_KB="${kbs[0]}"; fi
+            for i in "${!X3D_GROUP_CPUS[@]}"; do
+                if (( X3D_GROUP_KB[i] == X3D_CACHE_KB )); then
+                    X3D_CACHE_CPUS+="${X3D_CACHE_CPUS:+,}${X3D_GROUP_CPUS[i]}"
+                else
+                    X3D_FREQ_CPUS+="${X3D_FREQ_CPUS:+,}${X3D_GROUP_CPUS[i]}"
+                fi
+            done
+            ;;
+        *) X3D_LAYOUT=mixed ;;
+    esac
+}
+
+x3d_map_clear() {
+    X3D_LAYOUT=unreadable X3D_GROUP_CPUS=() X3D_GROUP_KB=() X3D_GROUP_LOW=()
+}
+
+# x3d_size_set VAR KB sets VAR to the size in MB, or in KB when it is not whole megabytes.
+x3d_size_set() {
+    if (( $2 % 1024 == 0 )); then
+        printf -v "$1" '%s MB' "$(( $2 / 1024 ))"
+    else
+        printf -v "$1" '%s KB' "$2"
+    fi
+}
+
+x3d_size_text() {
+    local size
+    x3d_size_set size "$1"
+    printf '%s' "$size"
+}
+
+x3d_groups_text() {
+    local i size joined=""
+    for i in "${!X3D_GROUP_CPUS[@]}"; do
+        x3d_size_set size "${X3D_GROUP_KB[i]}"
+        joined+="${joined:+, }CPUs ${X3D_GROUP_CPUS[i]} ($size)"
+    done
+    printf '%s' "$joined"
+}
+
+x3d_map_doctor_text() {
+    case "$X3D_LAYOUT" in
+        split)
+            printf 'cache CCD (%s L3): CPUs %s; frequency CCD (%s L3): CPUs %s' \
+                "$(x3d_size_text "$X3D_CACHE_KB")" "$X3D_CACHE_CPUS" \
+                "$(x3d_size_text "$X3D_FREQ_KB")" "$X3D_FREQ_CPUS"
+            ;;
+        uniform) printf 'no 3D V-Cache split; L3 groups: %s' "$(x3d_groups_text)" ;;
+        mixed) printf 'L3 groups of more than two sizes, so no cache/frequency map: %s' "$(x3d_groups_text)" ;;
+        *) printf 'no usable L3 cache data under cpuN/cache, so no CCD map' ;;
+    esac
+}
+
+# After x3d_map_probe and x3d_probe.
+x3d_status_text() {
+    local map="no cache/frequency CCD split in sysfs" mode="mode not available"
+    if [[ "$X3D_LAYOUT" == split ]]; then
+        map="cache CCD $X3D_CACHE_CPUS ($(x3d_size_text "$X3D_CACHE_KB") L3), frequency CCD $X3D_FREQ_CPUS ($(x3d_size_text "$X3D_FREQ_KB") L3)"
+    fi
+    if [[ "$X3D_STATE" == ok ]]; then
+        mode="mode $X3D_LIVE"
+        if x3d_record_read && [[ -n "$XR_MODE" && "$XR_MODE" == "$X3D_LIVE" ]]; then
+            mode+=" (set by legion-powerctl, was $XR_PRIOR)"
+        fi
+    fi
+    printf '%s; %s' "$map" "$mode"
+}
+
+# After x3d_map_probe and x3d_probe.
+x3d_json() {
+    local i mode_set=null
+    if x3d_record_read && [[ -n "$XR_MODE" ]]; then
+        mode_set="{\"mode\":\"$XR_MODE\",\"prior\":\"$XR_PRIOR\",\"set_at\":\"$(json_escape "$XR_SET_AT")\"}"
+    fi
+    printf '{"layout":"%s","cache_cpus":%s,"frequency_cpus":%s,"l3_groups":[' "$X3D_LAYOUT" \
+        "$(json_string_or_null "$X3D_CACHE_CPUS")" "$(json_string_or_null "$X3D_FREQ_CPUS")"
+    for i in "${!X3D_GROUP_CPUS[@]}"; do
+        (( i == 0 )) || printf ','
+        printf '{"cpus":"%s","l3_kb":%s}' "${X3D_GROUP_CPUS[i]}" "${X3D_GROUP_KB[i]}"
+    done
+    printf '],"mode":%s,"mode_detail":%s,"mode_set":%s}' "$(json_string_or_null "$X3D_LIVE")" \
+        "$(json_string_or_null "$X3D_REASON")" "$mode_set"
+}
+
+# CCD-map and X3D-mode, judged against PROFILE (the profile boot applies now). Each is OK
+# or WARN, never FAIL, and neither writes the control or the record.
+doctor_x3d_rows() {
+    local profile="$1" want="" fix="; re-run 'legion-powerctl apply'"
+    X3D_DOCTOR_WARNINGS=0
+    x3d_map_probe
+    doctor_line OK CCD-map "$(x3d_map_doctor_text)"
+    x3d_probe
+    if try_load_profile "$profile"; then want="$X3D_MODE"; fi
+    x3d_record_read || XR_MODE=""
+    [[ "$DOCTOR_BEFORE_ENABLE" != 1 ]] || fix="; enabling the service applies it"
+    if [[ -z "$want" ]]; then
+        if [[ "$X3D_STATE" == ok && -n "$XR_MODE" && "$XR_MODE" == "$X3D_LIVE" ]]; then
+            doctor_line WARN X3D-mode "$XR_MODE is still set by an earlier apply; applying '$profile' restores $XR_PRIOR"
+            X3D_DOCTOR_WARNINGS=1
+        elif [[ "$X3D_STATE" == absent ]]; then
+            doctor_line OK X3D-mode "not available: $X3D_REASON; X3D_MODE would be skipped"
+        elif [[ "$X3D_STATE" == unusable ]]; then
+            doctor_line WARN X3D-mode "$X3D_REASON"
+            X3D_DOCTOR_WARNINGS=1
+        else
+            doctor_line OK X3D-mode "$X3D_LIVE, the driver's current preference; the active profile leaves it untouched"
+        fi
+    elif [[ "$X3D_STATE" != ok ]]; then
+        doctor_line WARN X3D-mode "the active profile sets X3D_MODE=$want but $X3D_REASON; apply skips it"
+        X3D_DOCTOR_WARNINGS=1
+    elif [[ "$X3D_LIVE" == "$want" ]]; then
+        doctor_line OK X3D-mode "$want, as the active profile sets"
+    else
+        doctor_line WARN X3D-mode "X3D_MODE=$want but the driver reports $X3D_LIVE$fix"
+        X3D_DOCTOR_WARNINGS=1
+    fi
+}
+
 # The platform rows read sysfs only and never write it. A profile or choice is a token
 # of the kernel's own form; anything else is dropped.
 platform_token() {
@@ -3073,6 +3485,8 @@ collect_status() {
         [[ -n "$STATUS_SERVICE_ACTIVE" ]] || STATUS_SERVICE_ACTIVE="inactive"
     fi
     collect_live_limits
+    x3d_map_probe
+    x3d_probe
     nvidia_probe 0
     platform_probe
     charger_probe
@@ -3133,8 +3547,9 @@ profile_json() {
     printf ',"power_profile":"%s","min_freq_mhz":"%s","max_freq_mhz":"%s","boost":"%s","epp":"%s"' \
         "$(json_escape "$POWER_PROFILE")" "$(json_escape "$MIN_FREQ_MHZ")" \
         "$(json_escape "$MAX_FREQ_MHZ")" "$(json_escape "$BOOST")" "$(json_escape "$EPP")"
-    printf ',"gpu_power_limit_w":%s,"gpu_clock_max_mhz":%s}' \
-        "$(nv_json_number "$GPU_POWER_LIMIT")" "$(nv_json_number "$GPU_CLOCK_MAX")"
+    printf ',"gpu_power_limit_w":%s,"gpu_clock_max_mhz":%s,"x3d_mode":%s}' \
+        "$(nv_json_number "$GPU_POWER_LIMIT")" "$(nv_json_number "$GPU_CLOCK_MAX")" \
+        "$(json_string_or_null "$X3D_MODE")"
 }
 
 state_records() {
@@ -3293,6 +3708,7 @@ cmd_status_json() {
     printf ',"power_profile":%s' "$(json_string_or_null "$STATUS_POWER_PROFILE")"
     printf ',"cpu_driver":%s' "$(json_string_or_null "$STATUS_CPU_DRIVER")"
     printf ',"cpu_epp":%s' "$(json_string_or_null "$STATUS_CPU_EPP")"
+    printf ',"x3d":%s' "$(x3d_json)"
     printf ',"ryzenadj":%s' "$(json_string_or_null "$STATUS_RYZENADJ")"
     if [[ -n "$STATUS_SERVICE_ENABLED" ]]; then
         printf ',"service":{"enabled":"%s","active":"%s"}' \
@@ -3365,6 +3781,9 @@ cmd_status() {
     printf 'Power profile:   %s\n' "${STATUS_POWER_PROFILE:-unavailable}"
     printf 'CPU driver:      %s\n' "${STATUS_CPU_DRIVER:-unavailable}"
     printf 'CPU EPP:         %s\n' "${STATUS_CPU_EPP:-unavailable}"
+    if [[ "$X3D_LAYOUT" == split || "$X3D_STATE" == ok ]]; then
+        printf 'X3D:             %s\n' "$(x3d_status_text)"
+    fi
     printf 'RyzenAdj:        %s\n' "${STATUS_RYZENADJ:-not found}"
     printf 'GPU:             %s\n' "$(gpu_status_text)"
     show_frequency_summary
@@ -4100,6 +4519,8 @@ cmd_doctor() {
                 ;;
         esac
     fi
+    doctor_x3d_rows "$boot_target"
+    warnings=$(( warnings + X3D_DOCTOR_WARNINGS ))
 
     platform_probe
     charger_probe

@@ -14,8 +14,9 @@ Only the latest release is supported. There are no backports.
 ## What this project does with privilege
 
 `legion-powerctl` writes AMD SMU power and thermal limits through RyzenAdj,
-writes CPUFreq sysfs attributes, and manages one systemd unit. All of that
-requires root. There are three ways it gets there:
+writes CPUFreq sysfs attributes and the `amd_x3d_mode` attribute of the
+`amd_x3d_vcache` driver, and manages one systemd unit. All of that requires
+root. There are three ways it gets there:
 
 1. **`sudo legion-powerctl ...`** - the plain CLI path.
 2. **The one-shot boot service**, which runs `legion-powerctl apply --boot` as

@@ -50,6 +50,7 @@ complete -c legion-powerctl -n '__fish_seen_subcommand_from configure' -l boost 
 complete -c legion-powerctl -n '__fish_seen_subcommand_from configure' -l epp -xa 'performance balance_performance balance_power power unchanged'
 complete -c legion-powerctl -n '__fish_seen_subcommand_from configure' -l gpu-power-limit -x -d 'NVIDIA GPU power limit W, empty for untouched'
 complete -c legion-powerctl -n '__fish_seen_subcommand_from configure' -l gpu-clock-max -x -d 'NVIDIA graphics clock cap MHz, empty for untouched'
+complete -c legion-powerctl -n '__fish_seen_subcommand_from configure' -l x3d-mode -xa 'cache frequency' -d 'AMD X3D preference, empty for untouched'
 complete -c legion-powerctl -n '__fish_seen_subcommand_from configure' -l description -x
 complete -c legion-powerctl -n '__fish_seen_subcommand_from configure' -l select -d 'Select for boot'
 complete -c legion-powerctl -n '__fish_seen_subcommand_from configure' -l apply -d 'Apply immediately'

@@ -42,7 +42,7 @@ legion-powerbench doctor                            # what telemetry this machin
 ## What it controls
 
 - The STAPM sustained package-power limit, the slow and fast PPT limits, and the Tctl temperature ceiling
-- Optionally the `powerprofilesctl` policy, the CPUFreq range, CPU boost, and the AMD P-State EPP preference
+- Optionally the `powerprofilesctl` policy, the CPUFreq range, CPU boost, the AMD P-State EPP preference, and the AMD X3D cache or frequency preference
 - Optionally an NVIDIA GPU power limit and graphics clock cap, set only through `nvidia-smi` and only within the range the driver reports
 - Boot persistence, as a single systemd one-shot with no daemon and no timer, and, only after
   `sudo legion-powerctl enable --reapply-on resume,ac`, one reapply of the boot profile after

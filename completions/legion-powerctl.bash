@@ -19,6 +19,7 @@ _legion_powerctl_complete() {
         --min-mhz|--max-mhz) COMPREPLY=( $(compgen -W 'stock unchanged' -- "$cur") ); return ;;
         --event)             COMPREPLY=( $(compgen -W 'resume ac' -- "$cur") ); return ;;
         --reapply-on)        COMPREPLY=( $(compgen -W 'resume ac resume,ac none' -- "$cur") ); return ;;
+        --x3d-mode)          COMPREPLY=( $(compgen -W 'cache frequency' -- "$cur") ); return ;;
     esac
 
     cmd="${COMP_WORDS[1]}"
@@ -27,7 +28,7 @@ _legion_powerctl_complete() {
         repair)            opts='--dry-run' ;;
         configure)         opts='--stapm --slow --fast --temp --power-profile --min-mhz
                                  --max-mhz --boost --epp --gpu-power-limit --gpu-clock-max
-                                 --description --select --apply' ;;
+                                 --x3d-mode --description --select --apply' ;;
         select)            opts='--apply' ;;
         delete)            opts='--force' ;;
         enable)            opts='--force --reapply-on' ;;

@@ -431,3 +431,49 @@ return to the shipped profile immediately:
 ```bash
 sudo legion-powerctl apply balanced-plus
 ```
+
+## 11. Pinning a VM to the frequency CCD
+
+This idea comes from unverified owner research (item 3 of the owner's research notes):
+on a dual-CCD X3D CPU, keep a VM on the CCD with the smaller L3 and the higher clocks,
+and leave the 3D V-Cache CCD to the game. Nothing here has been measured, and the tool
+pins nothing; it only reports the CPU lists.
+
+Read the lists from the `CCD-map` line of `doctor`, or from `x3d.frequency_cpus` and
+`x3d.cache_cpus` in `status --json`:
+
+```bash
+legion-powerctl doctor
+legion-powerctl status --json | python3 -c 'import json, sys; x = json.load(sys.stdin)["x3d"]; print(x["layout"], x["cache_cpus"], x["frequency_cpus"])'
+```
+
+They are kernel CPU lists that libvirt and `taskset` take as they are. On a Ryzen 9
+9955HX3D the frequency list is expected to be `8-15,24-31`; that is an example to check
+against your own `CCD-map` line, not a value to copy. Only a `split` layout names a
+frequency CCD; with `uniform` or `mixed` there is nothing to pin to.
+
+For a libvirt VM, run `virsh edit <domain>` and pin the vCPUs and the emulator threads to
+the frequency list, where `LIST` is that list and `N` the vCPU count:
+
+```xml
+<vcpu placement="static" cpuset="LIST">N</vcpu>
+<cputune>
+  <emulatorpin cpuset="LIST"/>
+</cputune>
+```
+
+For a bare QEMU, start it as `taskset -c LIST qemu-system-x86_64 <arguments>`. Either way,
+check the running QEMU process:
+
+```bash
+taskset -cp <pid>
+```
+
+It should print the frequency list. Leave the cache CCD to the game; optionally apply a
+profile that sets `X3D_MODE=cache`, so the scheduler also prefers that CCD for the work
+you did not pin ([PROFILES.md](PROFILES.md#amd-x3d-preference)).
+
+Whether this helps is unmeasured. Compare it with the method of
+[section 10](#10-balanced-plus-with-a-game-and-a-vm): the same game scene and VM task at
+one profile, pinned against unpinned, three runs per condition, the median and the same
+acceptance rule. Write the section 9 `Verdict:` line before keeping it.

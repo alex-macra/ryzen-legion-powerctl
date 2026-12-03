@@ -123,6 +123,28 @@ An example only, not a recommendation; uncomment and adjust after checking the r
 # GPU_CLOCK_MAX=1800
 ```
 
+## AMD X3D preference
+
+### `X3D_MODE`
+
+Optional. `cache` asks the kernel's `amd_x3d_vcache` driver to prefer the CCD with the larger (3D V-Cache) L3 when it schedules, and `frequency` the CCD with the smaller L3 and the higher clocks. Empty or absent leaves the preference untouched, and every shipped profile leaves it empty. Set it with `configure NAME --x3d-mode cache`; `--x3d-mode ''` clears it. The GUI does not edit it yet, and saving a profile from it keeps it.
+
+The control is the `amd_x3d_mode` attribute of the `AMDI0101` device under `/sys/bus/platform/drivers/amd_x3d_vcache/`. It exists only on dual-CCD X3D CPUs, with kernel 6.13 or newer and firmware that exposes that device. `legion-powerctl doctor` shows on its `CCD-map` line which CPUs share which L3, and on its `X3D-mode` line whether the control is there and what it reads.
+
+- The step runs right after EPP, under the same power-operation lock. When the driver already reads the value, nothing is written: `AMD X3D mode: cache (already set)`.
+- What the tool sets, and the mode the driver read before, is recorded in `/run/legion-powerctl/x3d-mode.env` before the write. A mode that cannot be recorded there is never written: apply skips it with a warning naming the record path.
+- When a later profile has no value, the tool writes the recorded earlier mode back, but only while the driver still reads what the tool set (`restored`). A mode changed outside the tool since then is left as it is, and the record is dropped (`released`).
+- A `powerbench-*` scratch profile never restores, so a `legion-powerbench` ladder runs with the preference the running profile set.
+- `disable` leaves the mode set until the next apply or a reboot.
+- A missing or unusable control, a mode that cannot be recorded, or a write the driver does not take is a warning that skips the key. The key never fails an apply or changes its exit status.
+- The last-apply record carries `X3D_MODE_APPLIED`: `unchanged`, `yes`, `no`, `unsupported`, `unavailable`, `restored`, `restore_failed` or `released`. `status` shows the map and the mode, and `doctor` checks the mode against the active profile; neither writes it.
+
+An example only, not a recommendation; uncomment it only after `legion-powerctl doctor` shows a `cache CCD` on its `CCD-map` line and a mode on its `X3D-mode` line:
+
+```ini
+# X3D_MODE=cache
+```
+
 ## Creating a profile
 
 Profiles are created with `configure` or the wizard - see the README quickstart.

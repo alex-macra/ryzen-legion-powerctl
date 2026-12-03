@@ -170,11 +170,14 @@ class CliContractTest(unittest.TestCase):
             key: value
             for key, _, value in re.findall(r'^\s*(\w+)=("?)(.*?)\2$', block.group(1), re.M)
         }
-        self.assertEqual(len(cli_defaults), 12, cli_defaults)
+        self.assertEqual(len(cli_defaults), 13, cli_defaults)
         self.assertEqual(
             {key: value for key, value in cli_defaults.items() if key.startswith("GPU_")},
             {"GPU_POWER_LIMIT": "", "GPU_CLOCK_MAX": ""},
             "a new profile must leave the GPU untouched",
+        )
+        self.assertEqual(
+            cli_defaults.pop("X3D_MODE"), "", "a new profile must leave the X3D preference untouched"
         )
         draft = model.Profile(name="draft")
         self.assertEqual(
@@ -454,6 +457,40 @@ class CliContractTest(unittest.TestCase):
         self.assertIn("STAPM_W=45", lines)
         self.assertIn("GPU_POWER_LIMIT=120", lines)
         self.assertIn("GPU_CLOCK_MAX=1900", lines)
+
+    def test_a_gui_save_keeps_the_x3d_mode_it_does_not_edit(self):
+        (self.profiles / "x3d.conf").write_text(
+            "STAPM_W=50\nSLOW_W=55\nFAST_W=60\nTEMP_C=80\nX3D_MODE=cache\n"
+        )
+        status = model.parse_status(self.run_cli("status", "--json").stdout)
+        profile = next(p for p in status.profiles if p.name == "x3d")
+        self.assertTrue(profile.valid)
+        proc = self.run_cli(*model.build_configure_args(dataclasses.replace(profile, stapm_w=45)))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        lines = (self.profiles / "x3d.conf").read_text().splitlines()
+        self.assertIn("STAPM_W=45", lines)
+        self.assertIn("X3D_MODE=cache", lines)
+
+    def test_the_x3d_object_follows_cpu_epp_and_each_profile_carries_its_mode(self):
+        (self.profiles / "x3d.conf").write_text(
+            "STAPM_W=50\nSLOW_W=55\nFAST_W=60\nTEMP_C=80\nX3D_MODE=cache\n"
+        )
+        proc = self.run_cli("status", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        real = json.loads(proc.stdout)
+        keys = list(real)
+        self.assertEqual(keys.index("cpu_epp") + 1, keys.index("x3d"), "x3d must follow cpu_epp")
+        self.assertEqual(
+            list(real["x3d"]),
+            ["layout", "cache_cpus", "frequency_cpus", "l3_groups", "mode", "mode_detail", "mode_set"],
+        )
+        profiles = {p["name"]: p for p in real["profiles"]}
+        for name in ("balanced-plus", "quiet"):
+            self.assertIn("x3d_mode", profiles[name], name)
+            self.assertIsNone(profiles[name]["x3d_mode"], name)
+        self.assertEqual(profiles["x3d"]["x3d_mode"], "cache")
+        self.assertEqual(list(profiles["x3d"])[-2:], ["gpu_clock_max_mhz", "x3d_mode"])
+        self.assertEqual(model.parse_status(proc.stdout).active_profile, "balanced-plus")
 
     def test_status_carries_the_gpu_keys_of_each_profile_and_the_limits_set(self):
         proc = self.run_cli(
