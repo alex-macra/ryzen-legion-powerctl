@@ -297,6 +297,50 @@ awake.
   AMD or Intel means hybrid. Under Advanced Optimus this can change while running.
 - `GPU-firmware` lists the names of the `lenovo-wmi-other` firmware attributes that
   concern the GPU. It never reads their values.
+- `GPU-services` warns when `nvidia-powerd` is installed but not both active and
+  enabled, or not installed at all, because the GPU may then stay below its rated
+  power. The row ends with the fix, `sudo systemctl enable --now nvidia-powerd`,
+  preceded by `sudo systemctl unmask nvidia-powerd &&` when the unit is masked, or by
+  installing the package that ships it (`nvidia-utils` on Arch) when it is missing. Doctor only asks
+  systemd `is-enabled` and `is-active`; it never enables, starts or unmasks a unit.
+- `GPU-power-limit` warns when the enforced limit is below `power.default_limit` while
+  the requested limit is not, and this tool has no `GPU_POWER_LIMIT` in force. Something
+  outside the tool caps the GPU then, and the row names the likely cause: the platform
+  profile in force (Balanced is reported, unverified, to hold the GPU near 85 W on a
+  related Legion), or the firmware or `nvidia-powerd` when the profile is `performance`,
+  `max-power` or `custom`.
+- `GPU-outputs` lists the display connectors of each DRM card and whether each is
+  connected, with the NVIDIA card named. These are the last states the kernel cached,
+  read without waking the GPU, so `status` lists them for an asleep dGPU too. An NVIDIA
+  card with no connectors usually means `nvidia-drm` runs without `modeset=1`, or that no
+  port is wired to it.
+
+## Platform, BIOS, charger and fan rows in doctor
+
+These four rows print after `GPU-limits`. They only read, and only `BIOS`, `Charger` and
+`Fans` can warn; none of them fails.
+
+- `Platform-profile` is the ACPI platform profile the firmware runs in, read from the
+  `lenovo-wmi-gamezone` handler under `/sys/class/platform-profile`, else from
+  `/sys/firmware/acpi/platform_profile`. A profile's `POWER_PROFILE=balanced` asks
+  power-profiles-daemon for balanced, and power-profiles-daemon sets the platform profile
+  from it. It never selects `custom`, the only profile in which manual power and fan
+  settings take effect, so in any other profile the firmware's own limits for that
+  profile apply. legion-powerctl never writes the platform profile.
+- `BIOS` compares the BIOS version and date in DMI with the pair the last apply recorded
+  in `/run/legion-powerctl/last-apply.env`. A mismatch means a BIOS update since that
+  apply; BIOS updates are reported to have changed thermal limits on a related Legion
+  model, so re-apply, re-check `Limits` and the GPU rows, and re-measure
+  ([TUNING.md](TUNING.md)). The next apply records the new pair and clears the warning.
+  The record lives in `/run`, so a flash across a reboot is not tracked.
+- `Charger` warns when a USB-C supply is online, with the watts negotiated over USB
+  Power Delivery when the kernel reports them. Sustained CPU and GPU limits may not hold
+  on USB-C power; use the barrel adapter for sustained load. sysfs does not report the
+  barrel adapter's watts.
+- `Fans` lists every fan speed sensor, grouped by sensor chip, and warns when `fan1` or
+  `fan2` reads 0 rpm while the other on the same chip spins above 1000 rpm. Check that
+  fan under load before trusting a profile's temperatures. Any other fan is listed but
+  never compared: a small third fan (`fan4`) is reported to idle at 0 rpm on the 83RU.
 
 ## `Not identified as a Lenovo Legion` on a Legion
 

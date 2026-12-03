@@ -87,16 +87,32 @@ A GPU limits set line (gpu_set in JSON) reports the power limit and clock cap th
 tool set, from its record alone.
 A Reapply on line (reapply_on in JSON, an empty list when off) names the events that
 reapply the boot profile.
+Platform, BIOS and Charger lines, and a GPU outputs line when an NVIDIA GPU is present,
+report the ACPI platform profile and its choices, the DMI BIOS version and date, the
+charger (AC adapter, USB-C with the negotiated watts, battery or unknown) and the
+display connectors of the NVIDIA card. In JSON they are the platform object, always the
+last key: profile, choices, bios_version, bios_date, charger and dgpu_outputs (null
+without an NVIDIA GPU). The connectors come from sysfs and never wake the dGPU.
 .TP
 .B doctor
 Run compatibility and installation checks, including RyzenAdj version,
 Secure Boot/kernel-lockdown state, and conflicting power-management tools.
 Read-only NVIDIA rows follow: the GPU and driver, nvidia-powerd and
-nvidia-persistenced, power limits, clocks, the GPU mode and the Lenovo firmware
-attribute names. They are OK, or WARN when the GPU cannot be read, never FAIL.
+nvidia-persistenced, power limits, clocks, the GPU mode, the display outputs of each
+card and the Lenovo firmware attribute names. They are OK or WARN, never FAIL: WARN when
+the GPU cannot be read, when nvidia-powerd is not installed, or installed but not active
+and enabled (with the package to install and the systemctl command that fixes it, which
+doctor never runs), and when the enforced
+power limit is below the driver default for a reason outside this tool, naming the
+platform profile as the likely cause.
 A GPU-limits row then compares the active profile's GPU keys with what the last
 apply set, and fails when a key is outside the driver's range, not applied, or no
 longer reads back.
+Platform-profile, BIOS, Charger and Fans rows follow, OK or WARN, never FAIL. BIOS
+warns when the DMI BIOS differs from the one the last apply recorded, which it can only
+compare within one boot; Charger warns on USB-C power; Fans warns when fan1 or fan2
+reads 0 rpm while the other on the same sensor chip spins above 1000 rpm. Other fans
+are listed but never compared.
 Doctor runs nvidia-smi even when the dGPU is suspended, so it may wake it briefly,
 and says so. Nothing is written to the GPU.
 A last Reapply row is OK, or WARN when REAPPLY_ON names an event that cannot reach the
@@ -184,8 +200,9 @@ Starts legion-powerctl-reapply@ac.service when a mains adapter is plugged or unp
 .TP
 .I /run/legion-powerctl/last-apply.env
 Volatile record of the last apply operation, whether it completed, whether its
-limits read back (VERIFIED=yes, partial, no or unknown), and what started it:
-TRIGGER=boot, resume, ac or manual.
+limits read back (VERIFIED=yes, partial, no or unknown), what started it:
+TRIGGER=boot, resume, ac or manual, and the DMI BIOS at that apply: BIOS_VERSION
+and BIOS_DATE.
 .TP
 .I /run/legion-powerctl/live-limits.env
 What the last root status read back from the SMU for the current apply record.

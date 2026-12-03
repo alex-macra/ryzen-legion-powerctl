@@ -8,7 +8,7 @@
 - `/usr/lib/systemd/system/legion-powerctl.service`: one-shot boot application
 - `/usr/lib/systemd/system/legion-powerctl-reapply@.service`: one-shot reapply of the boot profile after an event, `apply --event %i`, with the boot unit's hardening; only its `resume` instance is ever enabled, into the four sleep targets
 - `/usr/lib/udev/rules.d/85-legion-powerctl.rules`: starts `legion-powerctl-reapply@ac.service` with `systemctl --no-block` on a `change` of a `Mains` power supply, and nothing else
-- `/run/legion-powerctl/last-apply.env`: volatile record of the most recent successful application
+- `/run/legion-powerctl/last-apply.env`: volatile record of the most recent successful application, including the DMI BIOS version and date at that apply (`BIOS_VERSION`, `BIOS_DATE`), which `doctor` compares within the boot
 - `/run/legion-powerctl/live-limits.env`: what the last root `status` read back from the SMU for that apply - in force, reverted, not in force or partly read - so an unprivileged `status`, and so the GUI, can report it while it belongs to the current apply; written only into an existing state directory
 - `/run/legion-powerctl/power-v2.lock`: the power-operation lock, mode 0600 and never unlinked; an older version's `power.lock` is ignored
 - `/run/legion-powerctl/smu-written`: the boot ID, written before an apply's first power write; a baseline capture is refused while it names the current boot

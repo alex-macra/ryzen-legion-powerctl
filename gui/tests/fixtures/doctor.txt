@@ -15,12 +15,17 @@ OK    Profile                  balanced-plus
 OK    Power-source             AC power; boot applies 'balanced-plus' (AC_PROFILE)
 OK    Limits                   in force: 70/75/85 W, 72 C
 OK    GPU                      NVIDIA GeForce RTX 5080 Laptop GPU at 0000:01:00.0, driver 580.95.05
-OK    GPU-services             nvidia-powerd inactive (enabled), nvidia-persistenced inactive (enabled), persistence mode disabled
+OK    GPU-services             nvidia-powerd active (enabled), nvidia-persistenced inactive (enabled), persistence mode disabled
 OK    GPU-power-limit          enforced 175 W, requested 175 W, default 80 W, range 5-175 W, drawing 140.5 W; changing it: untested, this check never writes
 OK    GPU-clocks               graphics 2610 MHz now, 3090 MHz design max, supported 210-3090 MHz; clock lock: untested, this check never writes
 OK    GPU-mode                 hybrid: the internal panel is driven by the AMD GPU at 0000:06:00.0
+OK    GPU-outputs              NVIDIA card0: DP-1 disconnected, HDMI-A-1 disconnected; AMD card1: DP-2 disconnected, eDP-1 connected; last known states, read without waking the GPU
 OK    GPU-firmware             lenovo-wmi-gamezone loaded; lenovo-wmi-other: 3 attributes, none for the GPU; read only
 OK    GPU-limits               untouched: the active profile sets no GPU limit
+OK    Platform-profile         balanced (lenovo-wmi-gamezone; choices: low-power balanced performance custom); manual power and fan settings take effect only in custom, so the firmware's own limits for balanced apply
+OK    BIOS                     SMCN19WW (06/18/2025); no apply in this boot has recorded it
+OK    Charger                  AC adapter online (Mains); no USB-C supply online; sysfs does not report the adapter's watts
+OK    Fans                     legion_hwmon: fan1 3000 rpm, fan2 3000 rpm
 OK    systemd                  /usr/bin/systemctl
 OK    Reapply                  off
 

@@ -306,6 +306,20 @@ project uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `doctor` and `status` say, read only, what can hold the GPU back. `GPU-services` warns
+  with the fix when `nvidia-powerd` is not installed, or installed but not active and
+  enabled, and
+  `GPU-power-limit` warns when the enforced limit sits below the driver default for a
+  reason outside this tool, naming the platform profile as the likely cause; neither
+  command enables a unit or writes the platform profile. New rows report the display
+  outputs of each GPU without waking the dGPU (`GPU-outputs`), the platform profile and
+  its choices, the BIOS (a WARN when DMI differs from what the last apply recorded), the
+  charger (a WARN on USB-C, with the negotiated watts), and the fans (a WARN when fan1
+  or fan2 reads 0 rpm while the other spins on the same chip, naming the chip when there
+  are several; any other fan is listed only). `status --json` gains a last
+  `platform` object, and an apply records `BIOS_VERSION` and `BIOS_DATE` in
+  `last-apply.env`; no new file is written. `docs/FIELD-TEST.md` F12 checks each row
+  against the raw reads on the machine.
 - The GUI edits the two optional NVIDIA GPU limits in Advanced, with the driver's range
   in a caption and a problem for a value outside it. The running strip keeps its four CPU
   figures; its tooltip and spoken text add the live GPU power limit and the clock cap

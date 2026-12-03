@@ -266,3 +266,21 @@ claim is as useful as one that confirms it.
 | F11.3 third profile offered | | | | |
 | F11.3 fourth profile offered | | | | |
 | F11.3 with Silent Performance Mode on | | | | |
+
+## M12. Platform rows in doctor
+
+Status: not run
+
+| Check | Result | Notes |
+|---|---|---|
+| F12.1 `Platform-profile` row against the sysfs reads, and `uname -r` | | |
+| F12.2 `GPU-power-limit` row per platform profile, and the cause it names | | |
+| F12.3 `GPU-services` row against `systemctl` | | |
+| F12.4 `Charger` row on the barrel charger | | |
+| F12.4 `Charger` row and watts on USB-C | | |
+| F12.5 `GPU-outputs` row, hybrid | | |
+| F12.5 `GPU-outputs` row, dGPU only | | |
+| F12.5 `runtime_status` before and after `status --json` | | |
+| F12.6 `Fans` row at idle | | |
+| F12.6 `Fans` row under load | | |
+| F12.7 `BIOS_` keys in `last-apply.env` and the `BIOS` row | | |

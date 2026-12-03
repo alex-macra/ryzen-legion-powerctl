@@ -39,6 +39,9 @@ readonly PCI_ROOT="${LEGION_POWERCTL_PCI_ROOT:-/sys/bus/pci/devices}"
 readonly DRM_ROOT="${LEGION_POWERCTL_DRM_ROOT:-/sys/class/drm}"
 readonly FIRMWARE_ATTRS_ROOT="${LEGION_POWERCTL_FIRMWARE_ATTRS_ROOT:-/sys/class/firmware-attributes}"
 readonly POWER_SUPPLY_ROOT="${LEGION_POWERCTL_POWER_SUPPLY_ROOT:-/sys/class/power_supply}"
+readonly ACPI_PLATFORM_PROFILE="${LEGION_POWERCTL_ACPI_PLATFORM_PROFILE:-/sys/firmware/acpi/platform_profile}"
+readonly PLATFORM_PROFILE_ROOT="${LEGION_POWERCTL_PLATFORM_PROFILE_ROOT:-/sys/class/platform-profile}"
+readonly HWMON_ROOT="${LEGION_POWERCTL_HWMON_ROOT:-/sys/class/hwmon}"
 readonly MODULES_LOAD_CONF="${LEGION_POWERCTL_MODULES_LOAD_CONF:-/etc/modules-load.d/legion-powerctl.conf}"
 readonly SMU_BLACKLIST_FILE="${LEGION_POWERCTL_SMU_BLACKLIST_FILE:-/etc/modprobe.d/legion-powerctl-no-ryzen-smu.conf}"
 readonly GUI_LAUNCHER="${LEGION_POWERCTL_GUI_LAUNCHER:-/usr/bin/legion-powerctl-gui}"
@@ -72,7 +75,7 @@ readonly -a STOCK_LIMIT_KEYS=(STAPM_W SLOW_W FAST_W TEMP_C)
 
 readonly -a LAST_APPLY_KEYS=(
     PROFILE RESULT VERIFIED BOOST_APPLIED GPU_POWER_APPLIED GPU_CLOCK_APPLIED TRIGGER
-    "${PROFILE_KEYS[@]}" APPLIED_AT
+    BIOS_VERSION BIOS_DATE "${PROFILE_KEYS[@]}" APPLIED_AT
 )
 
 readonly -a REAPPLY_EVENTS=(resume ac)
@@ -1447,6 +1450,7 @@ write_state() {
     local profile="$1" dry_run="$2" result="${3:-ok}" key
     [[ "$dry_run" == "1" ]] && return 0
     mkdir -p "$STATE_DIR" 2>/dev/null || return 0
+    bios_probe
     atomic_write 0644 "$STATE_DIR/last-apply.env" "$(
         printf 'PROFILE=%s\n' "$profile"
         printf 'RESULT=%s\n' "$result"
@@ -1455,6 +1459,8 @@ write_state() {
         printf 'GPU_POWER_APPLIED=%s\n' "${GPU_POWER_APPLIED:-unchanged}"
         printf 'GPU_CLOCK_APPLIED=%s\n' "${GPU_CLOCK_APPLIED:-unchanged}"
         printf 'TRIGGER=%s\n' "$APPLY_TRIGGER"
+        printf 'BIOS_VERSION=%s\n' "$PF_BIOS_VERSION"
+        printf 'BIOS_DATE=%s\n' "$PF_BIOS_DATE"
         for key in "${PROFILE_KEYS[@]}"; do
             printf '%s=%s\n' "$key" "${!key}"
         done
@@ -2042,7 +2048,10 @@ nv_reset() {
     NV_MIN_W="" NV_MAX_W="" NV_CLOCK_MHZ="" NV_MAX_CLOCK_MHZ="" NV_TEMP_C="" NV_UTIL_PCT=""
     NV_POWER_CONTROL="" NV_CLOCK_CONTROL="" NV_MODE="" NV_PANEL_VENDOR="" NV_PANEL_BDF=""
     NV_SUPPORTED_MIN_MHZ="" NV_SUPPORTED_MAX_MHZ="" NV_SUPPORTED_RC="" NV_QUERY_RC=""
+    DRM_CARDS=() DRM_CARD_VENDOR=() DRM_CARD_BDF=()
+    DRM_OUT_CARD=() DRM_OUT_NAME=() DRM_OUT_STATUS=()
 }
+declare -A DRM_CARD_VENDOR=() DRM_CARD_BDF=()
 nv_reset
 
 nv_clean() {
@@ -2117,6 +2126,7 @@ nv_vendor_name() {
     case "$1" in
         0x1002) printf 'AMD' ;;
         0x8086) printf 'Intel' ;;
+        0x10de) printf 'NVIDIA' ;;
         *) printf 'vendor %s' "${1:-unknown}" ;;
     esac
 }
@@ -2148,23 +2158,110 @@ nvidia_smi_run() {
     fi
 }
 
+# The one DRM walker: every card* entry once. A card directory gives its PCI vendor and
+# address. A connector gives its cached status, which a read never reprobes, so this never
+# wakes the dGPU. The first connected eDP connector whose card has a PCI vendor sets the
+# mode: NVIDIA there is discrete, anything else hybrid.
 nvidia_panel_mode() {
-    local LC_ALL=C connector status card pci vendor
+    local LC_ALL=C entry name card status pci vendor panel=0
     NV_MODE=unknown NV_PANEL_VENDOR="" NV_PANEL_BDF=""
-    for connector in "$DRM_ROOT"/card*-eDP-*; do
-        nv_read_file status "$connector/status"
-        [[ "$status" == connected ]] || continue
-        card="${connector##*/}"
-        pci="$(readlink -f -- "$DRM_ROOT/${card%%-*}/device" 2>/dev/null || true)"
-        [[ -n "$pci" ]] || continue
-        nv_read_file vendor "$pci/vendor"
-        [[ -n "$vendor" ]] || continue
-        NV_PANEL_VENDOR="$vendor"
-        nv_clean NV_PANEL_BDF "${pci##*/}"
-        NV_MODE=hybrid
-        [[ "$vendor" != 0x10de ]] || NV_MODE=discrete
-        return 0
+    DRM_CARDS=() DRM_CARD_VENDOR=() DRM_CARD_BDF=()
+    DRM_OUT_CARD=() DRM_OUT_NAME=() DRM_OUT_STATUS=()
+    for entry in "$DRM_ROOT"/card*; do
+        name="${entry##*/}"
+        card="${name%%-*}"
+        if [[ "$name" == "$card" ]]; then
+            [[ "$name" =~ ^card[0-9]{1,3}$ ]] || continue
+            DRM_CARDS+=("$card")
+            pci="$(readlink -f -- "$entry/device" 2>/dev/null || true)"
+            [[ -n "$pci" ]] || continue
+            nv_read_file vendor "$pci/vendor"
+            DRM_CARD_VENDOR[$card]="$vendor"
+            nv_clean "DRM_CARD_BDF[$card]" "${pci##*/}"
+            continue
+        fi
+        nv_read_file status "$entry/status"
+        if (( panel == 0 )) && [[ "$name" == *-eDP-* && "$status" == connected ]]; then
+            pci="$(readlink -f -- "$DRM_ROOT/$card/device" 2>/dev/null || true)"
+            vendor=""
+            [[ -z "$pci" ]] || nv_read_file vendor "$pci/vendor"
+            if [[ -n "$vendor" ]]; then
+                panel=1
+                NV_PANEL_VENDOR="$vendor"
+                nv_clean NV_PANEL_BDF "${pci##*/}"
+                NV_MODE=hybrid
+                [[ "$vendor" != 0x10de ]] || NV_MODE=discrete
+            fi
+        fi
+        [[ "$name" =~ ^card[0-9]{1,3}-[A-Za-z0-9-]{1,40}$ && "$name" != *-Writeback-* ]] || continue
+        case "$status" in
+            connected|disconnected) ;;
+            *) status=unknown ;;
+        esac
+        DRM_OUT_CARD+=("$card") DRM_OUT_NAME+=("${name#*-}") DRM_OUT_STATUS+=("$status")
     done
+}
+
+# The connectors of the cards whose PCI address is the NVIDIA GPU's, as "NAME STATUS"
+# lines; nothing when there are none.
+nv_outputs() {
+    local i card
+    for i in "${!DRM_OUT_CARD[@]}"; do
+        card="${DRM_OUT_CARD[$i]}"
+        [[ -n "$NV_BDF" && "${DRM_CARD_BDF[$card]:-}" == "$NV_BDF" ]] || continue
+        printf '%s %s\n' "${DRM_OUT_NAME[$i]}" "${DRM_OUT_STATUS[$i]}"
+    done
+}
+
+nv_outputs_text() {
+    local list
+    list="$(nv_outputs)"
+    if [[ -z "$list" ]]; then
+        printf 'none'
+    else
+        printf '%s' "${list//$'\n'/, }"
+    fi
+}
+
+nv_outputs_json() {
+    local list line first=1
+    if [[ -z "$NV_STATE" ]]; then
+        printf 'null'
+        return 0
+    fi
+    list="$(nv_outputs)"
+    printf '['
+    while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
+        (( first == 1 )) || printf ','
+        first=0
+        printf '{"connector":"%s","status":"%s"}' "$(json_escape "${line% *}")" "${line##* }"
+    done <<<"$list"
+    printf ']'
+}
+
+# Every card that has connectors, and the NVIDIA card even without any, in DRM order.
+doctor_gpu_outputs_text() {
+    local card i list nv_found=0 label
+    local -a parts=()
+    for card in "${DRM_CARDS[@]}"; do
+        list=""
+        for i in "${!DRM_OUT_CARD[@]}"; do
+            [[ "${DRM_OUT_CARD[$i]}" == "$card" ]] || continue
+            list+="${list:+, }${DRM_OUT_NAME[$i]} ${DRM_OUT_STATUS[$i]}"
+        done
+        if [[ -n "$NV_BDF" && "${DRM_CARD_BDF[$card]:-}" == "$NV_BDF" ]]; then
+            nv_found=1
+            label=NVIDIA
+            [[ -n "$list" ]] || list="no display connectors (nvidia-drm without modeset, or none wired to it)"
+        else
+            [[ -n "$list" ]] || continue
+            label="$(nv_vendor_name "${DRM_CARD_VENDOR[$card]:-}")"
+        fi
+        parts+=("$label $card: $list")
+    done
+    (( nv_found == 1 )) || parts=("NVIDIA: no DRM card" "${parts[@]}")
+    printf '%s; last known states, read without waking the GPU' "$(join_with '; ' "${parts[@]}")"
 }
 
 # NV_TEMP_C and NV_UTIL_PCT are set but never read in this file, hence SC2034.
@@ -2763,6 +2860,193 @@ gpu_status_text() {
     esac
 }
 
+# The platform rows read sysfs only and never write it. A profile or choice is a token
+# of the kernel's own form; anything else is dropped.
+platform_token() {
+    local LC_ALL=C
+    [[ "$1" =~ ^[a-z0-9-]{1,32}$ ]]
+}
+
+# Sets PF_PROFILE and PF_CHOICES (at most 16) from the profile file $1 and the choices
+# file $2, and succeeds, only when the profile reads as a token.
+platform_read_source() {
+    local LC_ALL=C profile choices token
+    local -a tokens=()
+    nv_read_file profile "$1"
+    platform_token "$profile" || return 1
+    nv_read_file choices "$2"
+    read -r -a tokens <<<"$choices" || true
+    PF_PROFILE="$profile" PF_CHOICES=()
+    for token in "${tokens[@]}"; do
+        (( ${#PF_CHOICES[@]} < 16 )) || break
+        if platform_token "$token"; then PF_CHOICES+=("$token"); fi
+    done
+}
+
+# BIOS version and date from DMI, without control characters and at most 64 characters
+# each; empty when DMI reports none.
+bios_field() {
+    local _bios_value
+    _bios_value="$(dmi_field "$2" || true)"
+    nv_clean _bios_value "$_bios_value"
+    nv_clean "$1" "${_bios_value:0:64}"
+}
+
+bios_probe() {
+    bios_field PF_BIOS_VERSION bios_version
+    bios_field PF_BIOS_DATE bios_date
+}
+
+# The ACPI platform profile in force, read only. The source is the class device named
+# lenovo-wmi-gamezone, else the legacy firmware file, else the first class device; a
+# handler is chosen by its name, never by its index. Also reads the BIOS through DMI.
+PF_PROFILE="" PF_SOURCE="" PF_BIOS_VERSION="" PF_BIOS_DATE=""
+PF_CHOICES=()
+platform_probe() {
+    local LC_ALL=C dev name first="" gamezone=""
+    PF_PROFILE="" PF_CHOICES=() PF_SOURCE=""
+    for dev in "$PLATFORM_PROFILE_ROOT"/*; do
+        [[ -d "$dev" ]] || continue
+        [[ -n "$first" ]] || first="$dev"
+        nv_read_file name "$dev/name"
+        if [[ -z "$gamezone" && "$name" == lenovo-wmi-gamezone ]]; then gamezone="$dev"; fi
+    done
+    if [[ -n "$gamezone" ]] && platform_read_source "$gamezone/profile" "$gamezone/choices"; then
+        PF_SOURCE=lenovo-wmi-gamezone
+    elif platform_read_source "$ACPI_PLATFORM_PROFILE" "${ACPI_PLATFORM_PROFILE}_choices"; then
+        PF_SOURCE="ACPI platform_profile"
+    elif [[ -n "$first" ]] && platform_read_source "$first/profile" "$first/choices"; then
+        nv_read_file name "$first/name"
+        [[ "$name" =~ ^[A-Za-z0-9_.-]{1,40}$ ]] || name="an unnamed platform-profile handler"
+        PF_SOURCE="$name"
+    fi
+    bios_probe
+}
+
+# The charger: usb-c when a USB supply that is not a device's own reads online 1 or 2,
+# else what power_source decides, as mains, battery or unknown. CH_WATTS is the
+# negotiated contract of an online USB supply in PD mode, voltage_now x current_now.
+CH_SOURCE=unknown CH_WATTS=""
+charger_probe() {
+    local LC_ALL=C supply type scope online usb_type volts amps deciwatts
+    CH_SOURCE="" CH_WATTS=""
+    for supply in "$POWER_SUPPLY_ROOT"/*; do
+        nv_read_file type "$supply/type"
+        [[ "$type" == USB ]] || continue
+        nv_read_file scope "$supply/scope"
+        [[ "$scope" != Device ]] || continue
+        nv_read_file online "$supply/online"
+        [[ "$online" == 1 || "$online" == 2 ]] || continue
+        CH_SOURCE=usb-c
+        nv_read_file usb_type "$supply/usb_type"
+        [[ " $usb_type " == *" [PD] "* || " $usb_type " == *" [PD_PPS] "* ]] || continue
+        nv_read_file volts "$supply/voltage_now"
+        nv_read_file amps "$supply/current_now"
+        [[ "$volts" =~ ^[1-9][0-9]{0,8}$ && "$amps" =~ ^[1-9][0-9]{0,8}$ ]] || continue
+        # microvolts x microamps, rounded to tenths of a watt
+        deciwatts=$(( (volts * amps + 50000000000) / 100000000000 ))
+        (( deciwatts > 0 )) || continue
+        if (( deciwatts % 10 == 0 )); then
+            CH_WATTS="$(( deciwatts / 10 ))"
+        else
+            CH_WATTS="$(( deciwatts / 10 )).$(( deciwatts % 10 ))"
+        fi
+        break
+    done
+    [[ -z "$CH_SOURCE" ]] || return 0
+    case "$(power_source)" in
+        ac) CH_SOURCE=mains ;;
+        battery) CH_SOURCE=battery ;;
+        *) CH_SOURCE=unknown ;;
+    esac
+}
+
+charger_status_text() {
+    case "$CH_SOURCE" in
+        mains) printf 'AC adapter (Mains)' ;;
+        usb-c)
+            if [[ -n "$CH_WATTS" ]]; then
+                printf 'USB-C, %s W negotiated' "$CH_WATTS"
+            else
+                printf 'USB-C, watts not reported'
+            fi
+            ;;
+        battery) printf 'on battery' ;;
+        *) printf 'unknown' ;;
+    esac
+}
+
+# Every fan[0-9]_input under every hwmon, grouped by hwmon. Sets FAN_GROUPS, one
+# "name: fan1 N rpm, ..." per hwmon with fans, and FAN_STALLS, one line per hwmon where
+# fan1 or fan2 reads 0 rpm while the other spins above 1000 rpm. Only fan1 and fan2 are
+# compared: a third fan (fan4 on the 83RU) is reported to idle at 0 rpm, so it is listed
+# but never part of the stall rule. With more than one chip a stall names its chip, and a
+# name two chips share gains the hwmon directory, so the stall points at one group.
+FAN_GROUPS=() FAN_STALLS=()
+fan_rows() {
+    local LC_ALL=C dir file name fan value part label i
+    local -a fans=() names=() nodes=() parts=() stalls=()
+    local -A rpm=() seen=()
+    FAN_GROUPS=() FAN_STALLS=()
+    for dir in "$HWMON_ROOT"/*; do
+        fans=("$dir"/fan[0-9]_input)
+        (( ${#fans[@]} > 0 )) || continue
+        nv_read_file name "$dir/name"
+        if [[ ! "$name" =~ ^[A-Za-z0-9_.-]{1,40}$ ]]; then
+            name="${dir##*/}"
+            [[ "$name" =~ ^[A-Za-z0-9_.-]{1,40}$ ]] || name=hwmon
+        fi
+        part="" rpm=()
+        for file in "${fans[@]}"; do
+            fan="${file##*/}"
+            fan="${fan%_input}"
+            nv_read_file value "$file"
+            if [[ ! "$value" =~ ^[0-9]{1,6}$ ]]; then
+                part+="${part:+, }$fan unreadable"
+                continue
+            fi
+            value=$(( 10#$value ))
+            part+="${part:+, }$fan $value rpm"
+            rpm[$fan]="$value"
+        done
+        file="${dir##*/}"
+        [[ "$file" =~ ^[A-Za-z0-9_.-]{1,40}$ ]] || file=hwmon
+        names+=("$name") nodes+=("$file") parts+=("$part") stalls+=("")
+        seen[$name]=$(( ${seen[$name]:-0} + 1 ))
+        [[ -n "${rpm[fan1]:-}" && -n "${rpm[fan2]:-}" ]] || continue
+        if (( rpm[fan1] == 0 && rpm[fan2] > 1000 )); then
+            stalls[-1]="fan1 reads 0 rpm while fan2 spins at ${rpm[fan2]} rpm"
+        elif (( rpm[fan2] == 0 && rpm[fan1] > 1000 )); then
+            stalls[-1]="fan2 reads 0 rpm while fan1 spins at ${rpm[fan1]} rpm"
+        fi
+    done
+    for i in "${!names[@]}"; do
+        label="${names[$i]}"
+        [[ "${seen[$label]}" == 1 ]] || label+=" (${nodes[$i]})"
+        FAN_GROUPS+=("$label: ${parts[$i]}")
+        [[ -n "${stalls[$i]}" ]] || continue
+        if (( ${#names[@]} > 1 )); then
+            FAN_STALLS+=("$label ${stalls[$i]}")
+        else
+            FAN_STALLS+=("${stalls[$i]}")
+        fi
+    done
+}
+
+platform_json() {
+    local choice first=1
+    printf '{"profile":%s,"choices":[' "$(json_string_or_null "$PF_PROFILE")"
+    for choice in "${PF_CHOICES[@]}"; do
+        (( first == 1 )) || printf ','
+        first=0
+        printf '"%s"' "$(json_escape "$choice")"
+    done
+    printf '],"bios_version":%s,"bios_date":%s' \
+        "$(json_string_or_null "$PF_BIOS_VERSION")" "$(json_string_or_null "$PF_BIOS_DATE")"
+    printf ',"charger":{"source":"%s","watts":%s}' "$CH_SOURCE" "$(nv_json_number "$CH_WATTS")"
+    printf ',"dgpu_outputs":%s}' "$(nv_outputs_json)"
+}
+
 collect_status() {
     STATUS_RYZENADJ="$(resolve_ryzenadj)"
     STATUS_PPCTL="$(resolve_powerprofilesctl)"
@@ -2790,6 +3074,8 @@ collect_status() {
     fi
     collect_live_limits
     nvidia_probe 0
+    platform_probe
+    charger_probe
 }
 
 show_frequency_summary() {
@@ -3031,7 +3317,8 @@ cmd_status_json() {
         first=0
         profile_json "$name" "$active"
     done
-    printf ']}\n'
+    printf ']'
+    printf ',"platform":%s}\n' "$(platform_json)"
 }
 
 cmd_status_waybar() {
@@ -3084,6 +3371,18 @@ cmd_status() {
     if gpu_record_read && [[ -n "$GR_POWER$GR_CLOCK" ]]; then
         printf 'GPU limits set:  %s (by legion-powerctl, until reboot)\n' "$(gpu_set_summary)"
     fi
+    if [[ -n "$PF_PROFILE" ]]; then
+        printf 'Platform:        %s (choices: %s)\n' "$PF_PROFILE" "${PF_CHOICES[*]:-none}"
+    else
+        printf 'Platform:        unavailable\n'
+    fi
+    if [[ -n "$PF_BIOS_VERSION" ]]; then
+        printf 'BIOS:            %s (%s)\n' "$PF_BIOS_VERSION" "${PF_BIOS_DATE:-date unknown}"
+    else
+        printf 'BIOS:            unknown\n'
+    fi
+    printf 'Charger:         %s\n' "$(charger_status_text)"
+    [[ -z "$NV_STATE" ]] || printf 'GPU outputs:     %s\n' "$(nv_outputs_text)"
 
     if [[ -n "$STATUS_SERVICE_ENABLED" ]]; then
         printf 'Boot service:    %s / %s\n' "$STATUS_SERVICE_ENABLED" "$STATUS_SERVICE_ACTIVE"
@@ -3167,13 +3466,25 @@ dmi_matches() {
     done
 }
 
-nv_unit_states() {
-    local systemctl_bin="$1" unit enabled active joined=""
+# Reads is-enabled and is-active of each NVIDIA unit into NV_UNIT_ENABLED and
+# NV_UNIT_ACTIVE, in this shell, so the rows after it can judge nvidia-powerd.
+declare -A NV_UNIT_ENABLED=() NV_UNIT_ACTIVE=()
+nv_unit_read() {
+    local systemctl_bin="$1" unit value
+    NV_UNIT_ENABLED=() NV_UNIT_ACTIVE=()
     for unit in "${NVIDIA_UNITS[@]}"; do
-        enabled="$("$systemctl_bin" is-enabled "$unit.service" 2>/dev/null || true)"
-        active="$("$systemctl_bin" is-active "$unit.service" 2>/dev/null || true)"
-        nv_first_line enabled "$enabled"
-        nv_first_line active "$active"
+        value="$("$systemctl_bin" is-enabled "$unit.service" 2>/dev/null || true)"
+        nv_first_line "NV_UNIT_ENABLED[$unit]" "$value"
+        value="$("$systemctl_bin" is-active "$unit.service" 2>/dev/null || true)"
+        nv_first_line "NV_UNIT_ACTIVE[$unit]" "$value"
+    done
+}
+
+nv_unit_states() {
+    local unit enabled active joined=""
+    for unit in "${NVIDIA_UNITS[@]}"; do
+        enabled="${NV_UNIT_ENABLED[$unit]:-}"
+        active="${NV_UNIT_ACTIVE[$unit]:-}"
         if [[ -z "$enabled" || "$enabled" == not-found ]]; then
             joined+="${joined:+, }$unit not installed"
         else
@@ -3207,10 +3518,56 @@ nv_firmware_detail() {
     fi
 }
 
-# Read-only NVIDIA rows. They are OK, or WARN when the read itself failed, and never FAIL,
-# so a machine without a working dGPU stack can still pass the doctor gate of enable.
+# The tail GPU-services adds when nvidia-powerd is not installed, or installed but not
+# both active and enabled; nothing otherwise. The tool never installs, enables or unmasks
+# it, it only names the fix.
+nv_powerd_problem() {
+    local enabled="${NV_UNIT_ENABLED[nvidia-powerd]:-}" active="${NV_UNIT_ACTIVE[nvidia-powerd]:-}"
+    local fix="sudo systemctl enable --now nvidia-powerd"
+    if [[ -z "$enabled" || "$enabled" == not-found ]]; then
+        printf '; nvidia-powerd is not installed, so the GPU may stay below its rated power: install the package that ships it (nvidia-utils on Arch), then %s' "$fix"
+        return 0
+    fi
+    if [[ "$active" == active ]]; then
+        case "$enabled" in
+            enabled|enabled-runtime|static|alias|indirect) return 0 ;;
+        esac
+    fi
+    case "$enabled" in
+        masked|masked-runtime) fix="sudo systemctl unmask nvidia-powerd && $fix" ;;
+    esac
+    printf '; nvidia-powerd is %s (%s), so the GPU may stay below its rated power: %s' \
+        "${active:-unknown}" "$enabled" "$fix"
+}
+
+# The tail GPU-power-limit adds when the enforced limit sits below the driver default
+# although neither this tool nor a lowered request explains it; nothing otherwise.
+nv_power_cap_hint() {
+    local enforced default requested
+    [[ "$NV_STATE" == active && -n "$NV_ENFORCED_W" && -n "$NV_DEFAULT_W" && -z "$GR_POWER" ]] || return 0
+    nv_milli enforced "$NV_ENFORCED_W"
+    nv_milli default "$NV_DEFAULT_W"
+    (( enforced < default )) || return 0
+    if [[ -n "$NV_LIMIT_W" ]]; then
+        nv_milli requested "$NV_LIMIT_W"
+        (( requested >= default )) || return 0
+    fi
+    printf '; enforced is below the default, so something outside this tool caps the GPU: '
+    case "$PF_PROFILE" in
+        '') printf 'likely the firmware platform profile or nvidia-powerd' ;;
+        performance|max-power|custom)
+            printf "the platform profile is '%s', so the cap likely comes from the firmware or nvidia-powerd" "$PF_PROFILE"
+            ;;
+        *)
+            printf "likely the platform profile '%s' (Balanced is reported, unverified, to hold the GPU near 85 W on a related Legion)" "$PF_PROFILE"
+            ;;
+    esac
+}
+
+# Read-only NVIDIA rows. They are OK or WARN, never FAIL, so a machine without a working
+# dGPU stack can still pass the doctor gate of enable.
 doctor_gpu_rows() {
-    local systemctl_bin="$1" woke="" change lock supported
+    local systemctl_bin="$1" woke="" change lock supported tail text
     GPU_DOCTOR_WARNINGS=0
     nvidia_probe 1
     if [[ -z "$NV_STATE" ]]; then
@@ -3237,7 +3594,16 @@ doctor_gpu_rows() {
     esac
 
     if [[ -n "$systemctl_bin" && -x "$systemctl_bin" ]]; then
-        doctor_line OK GPU-services "$(nv_unit_states "$systemctl_bin"), persistence mode ${NV_PERSISTENCE:-unknown}"
+        nv_unit_read "$systemctl_bin"
+        text="$(nv_unit_states), persistence mode ${NV_PERSISTENCE:-unknown}"
+        tail=""
+        [[ "$NV_STATE" == no_driver ]] || tail="$(nv_powerd_problem)"
+        if [[ -n "$tail" ]]; then
+            doctor_line WARN GPU-services "$text$tail"
+            GPU_DOCTOR_WARNINGS=$(( GPU_DOCTOR_WARNINGS + 1 ))
+        else
+            doctor_line OK GPU-services "$text"
+        fi
     else
         doctor_line OK GPU-services "systemctl unavailable, persistence mode ${NV_PERSISTENCE:-unknown}"
     fi
@@ -3245,7 +3611,15 @@ doctor_gpu_rows() {
     if [[ "$NV_STATE" == active ]]; then
         change="untested, this check never writes"
         [[ "$NV_POWER_CONTROL" == untested ]] || change="not supported by the driver"
-        doctor_line OK GPU-power-limit "enforced $(nv_human "$NV_ENFORCED_W") W, requested $(nv_human "$NV_LIMIT_W") W, default $(nv_human "$NV_DEFAULT_W") W, range $(nv_human "$NV_MIN_W")-$(nv_human "$NV_MAX_W") W, drawing $(nv_human "$NV_DRAW_W") W; changing it: $change"
+        gpu_record_read || true
+        text="enforced $(nv_human "$NV_ENFORCED_W") W, requested $(nv_human "$NV_LIMIT_W") W, default $(nv_human "$NV_DEFAULT_W") W, range $(nv_human "$NV_MIN_W")-$(nv_human "$NV_MAX_W") W, drawing $(nv_human "$NV_DRAW_W") W; changing it: $change"
+        tail="$(nv_power_cap_hint)"
+        if [[ -n "$tail" ]]; then
+            doctor_line WARN GPU-power-limit "$text$tail"
+            GPU_DOCTOR_WARNINGS=$(( GPU_DOCTOR_WARNINGS + 1 ))
+        else
+            doctor_line OK GPU-power-limit "$text"
+        fi
         nvidia_supported_clocks
         supported="supported range unknown"
         [[ -z "$NV_SUPPORTED_MIN_MHZ" ]] || supported="supported $NV_SUPPORTED_MIN_MHZ-$NV_SUPPORTED_MAX_MHZ MHz"
@@ -3261,6 +3635,7 @@ doctor_gpu_rows() {
     else
         doctor_line OK GPU-mode "unknown: no connected internal panel (eDP) found"
     fi
+    doctor_line OK GPU-outputs "$(doctor_gpu_outputs_text)"
     doctor_line OK GPU-firmware "$(nv_firmware_detail)"
 }
 
@@ -3370,6 +3745,71 @@ doctor_gpu_limits_row() {
         return 0
     fi
     doctor_line OK GPU-limits "in force: $(gpu_set_summary ' accepted by the driver')"
+}
+
+# Platform-profile, BIOS, Charger and Fans, after platform_probe and charger_probe. Each is
+# OK or WARN, never FAIL, and each reads its own sysfs, so a machine without one of them
+# gets an OK row that says so.
+doctor_platform_rows() {
+    local choices="${PF_CHOICES[*]:-none}" here records record recorded_version="" recorded_date=""
+    PLATFORM_WARNINGS=0
+
+    if [[ -z "$PF_PROFILE" ]]; then
+        doctor_line OK Platform-profile "not exposed by this kernel"
+    elif [[ "$PF_PROFILE" == custom ]]; then
+        doctor_line OK Platform-profile "custom ($PF_SOURCE; choices: $choices); manual power and fan settings take effect in this profile"
+    elif in_list custom "${PF_CHOICES[@]}"; then
+        doctor_line OK Platform-profile "$PF_PROFILE ($PF_SOURCE; choices: $choices); manual power and fan settings take effect only in custom, so the firmware's own limits for $PF_PROFILE apply"
+    else
+        doctor_line OK Platform-profile "$PF_PROFILE ($PF_SOURCE; choices: $choices); this kernel offers no custom profile"
+    fi
+
+    # last-apply.env lives in /run, so the record compared here is always of this boot.
+    if [[ -z "$PF_BIOS_VERSION" ]]; then
+        doctor_line OK BIOS "not reported by DMI"
+    else
+        here="$PF_BIOS_VERSION (${PF_BIOS_DATE:-date unknown})"
+        if records="$(last_apply_records)"; then
+            while IFS= read -r record; do
+                case "$record" in
+                    BIOS_VERSION=*) nv_clean recorded_version "${record#*=}" ;;
+                    BIOS_DATE=*) nv_clean recorded_date "${record#*=}" ;;
+                esac
+            done <<<"$records"
+        fi
+        nv_clean recorded_version "${recorded_version:0:64}"
+        nv_clean recorded_date "${recorded_date:0:64}"
+        if [[ -z "$recorded_version" ]]; then
+            doctor_line OK BIOS "$here; no apply in this boot has recorded it"
+        elif [[ "$recorded_version" != "$PF_BIOS_VERSION" || "$recorded_date" != "$PF_BIOS_DATE" ]]; then
+            doctor_line WARN BIOS "$here differs from $recorded_version (${recorded_date:-date unknown}) recorded by the last apply: BIOS updates are reported to have changed thermal limits on a related Legion model, so re-apply, re-check Limits and the GPU rows, and re-measure (docs/TUNING.md)"
+            PLATFORM_WARNINGS=$(( PLATFORM_WARNINGS + 1 ))
+        else
+            doctor_line OK BIOS "$here, as recorded by the last apply; a flash across a reboot is not tracked"
+        fi
+    fi
+
+    case "$CH_SOURCE" in
+        usb-c)
+            here="watts not reported"
+            [[ -z "$CH_WATTS" ]] || here="$CH_WATTS W negotiated"
+            doctor_line WARN Charger "USB-C power delivery online, $here; sustained CPU and GPU limits may not hold on USB-C power: use the barrel adapter for sustained load"
+            PLATFORM_WARNINGS=$(( PLATFORM_WARNINGS + 1 ))
+            ;;
+        mains) doctor_line OK Charger "AC adapter online (Mains); no USB-C supply online; sysfs does not report the adapter's watts" ;;
+        battery) doctor_line OK Charger "on battery: no AC adapter or USB-C supply online" ;;
+        *) doctor_line OK Charger "unknown: no Mains or USB-C supply under $POWER_SUPPLY_ROOT" ;;
+    esac
+
+    fan_rows
+    if (( ${#FAN_GROUPS[@]} == 0 )); then
+        doctor_line OK Fans "no fan speed sensors under $HWMON_ROOT (lenovo-wmi-other provides them from kernel 7.0, LenovoLegionLinux earlier)"
+    elif (( ${#FAN_STALLS[@]} > 0 )); then
+        doctor_line WARN Fans "$(join_with '; ' "${FAN_GROUPS[@]}"); $(join_with '; ' "${FAN_STALLS[@]}"): check that fan under load"
+        PLATFORM_WARNINGS=$(( PLATFORM_WARNINGS + 1 ))
+    else
+        doctor_line OK Fans "$(join_with '; ' "${FAN_GROUPS[@]}")"
+    fi
 }
 
 # One FAIL row per AC_PROFILE or BATTERY_PROFILE that cannot boot, on either source, then
@@ -3661,11 +4101,15 @@ cmd_doctor() {
         esac
     fi
 
+    platform_probe
+    charger_probe
     doctor_gpu_rows "$systemctl_bin"
     warnings=$(( warnings + GPU_DOCTOR_WARNINGS ))
     doctor_gpu_limits_row "$boot_target"
     warnings=$(( warnings + GPU_LIMITS_WARNINGS ))
     failures=$(( failures + GPU_LIMITS_FAILURES ))
+    doctor_platform_rows
+    warnings=$(( warnings + PLATFORM_WARNINGS ))
 
     if [[ -n "$systemctl_bin" && -x "$systemctl_bin" ]]; then
         doctor_line OK systemd "$systemctl_bin"

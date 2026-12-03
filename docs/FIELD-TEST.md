@@ -361,9 +361,10 @@ MEASUREMENTS.md, keep only the CSV filenames and the Verdict lines.
   Record: M5.
 - [ ] F5.4 Run the game plus VM comparison of TUNING section 10, three runs per condition,
   and report each CSV.
-  Expect: every report has a `GPU VERDICT` line; for a game it starts
-  `GPU-bound by telemetry`, `not GPU-bound` or `inconclusive`. Fill the TUNING section 10
-  table there, not here.
+  Expect: every report has a `GPU VERDICT` line. A section 10 run holds one step, so it
+  reads `inconclusive: a GPU-bound verdict needs two completed steps with full GPU
+  telemetry; this file has 1.`; the GPU-bound check is the ladder of F5.5. Fill the
+  TUNING section 10 table there, not here.
   Record: M5.
 - [ ] F5.5 Run the same ladder with the GPU loaded too, and report it:
 
@@ -465,7 +466,7 @@ Nothing in this section raises a GPU limit above the driver's default.
   the firmware setting; `GPU-firmware` lists the same attribute names as the `ls`. Nothing
   is written there.
   Record: M6.
-- [ ] F6.6 Check that out-of-range values are refused before anything is written. Use the
+- [ ] F6.6 Check that out-of-range values are refused before any GPU value is written. Use the
   CPU limits of your daily profile (`legion-powerctl show <daily>`):
 
   ```bash
@@ -796,24 +797,31 @@ beside the section it names.
   Expect: a new row in M11 for each BIOS seen.
   Record: M11.
 - [ ] F11.2 Record the state of `nvidia-powerd`, then the GPU power under the same GPU load
-  (the F5 game scene) with it stopped and running. Put it back the way you found it.
+  (the F5 game scene) with it stopped and running. Then put it back to the state you
+  found: the last line starts it only if it was `active`, and stops it otherwise.
 
   ```bash
+  found="$(systemctl is-active nvidia-powerd)"; echo "$found"
   systemctl is-enabled nvidia-powerd
-  systemctl is-active nvidia-powerd
   sudo systemctl stop nvidia-powerd
   nvidia-smi --query-gpu=power.draw,enforced.power.limit,clocks.gr,utilization.gpu --format=csv -l 5
   sudo systemctl start nvidia-powerd
   nvidia-smi --query-gpu=power.draw,enforced.power.limit,clocks.gr,utilization.gpu --format=csv -l 5
+  if [ "$found" = active ]; then sudo systemctl start nvidia-powerd; else sudo systemctl stop nvidia-powerd; fi
   ```
 
-  Expect: record both states and the power draw and enforced limit in each.
+  Expect: record both states and the power draw and enforced limit in each;
+  `systemctl is-active nvidia-powerd` reads what it read first.
   Record: M11.
 - [ ] F11.3 Under the same load, record GPU power and the game's FPS in each platform
   profile the machine offers, switched with Fn+Q. Note whether the BIOS offers a "Silent
   Performance Mode" or similar, and its effect when on. The research says that in the
-  custom profile a GPU power setting above about 80 W selects a louder fan table: note the
-  fan noise at your F6 value `P` in custom, and which side of 80 W it is.
+  custom profile a GPU power setting above about 80 W selects a louder fan table. That
+  setting is the firmware's own custom-mode GPU power value (set in Lenovo's tools or the
+  BIOS), not this tool's `GPU_POWER_LIMIT`, which goes through `nvidia-smi -pl`. In
+  custom, record both: the firmware GPU setting, and the `GPU_POWER_LIMIT` of the applied
+  profile (`legion-powerctl show`), with the fan noise and which side of 80 W each is,
+  both in the one M11 fan-noise row.
 
   ```bash
   cat /sys/firmware/acpi/platform_profile_choices
@@ -840,11 +848,12 @@ beside the section it names.
 
   ```bash
   nmcli radio
-  nmcli device status
-  bluetoothctl show
+  nmcli -t -f TYPE,STATE device
+  bluetoothctl show | grep -E 'Powered|PowerState'
   ```
 
-  Expect: record whether both are up and connected after each resume of F7.4.
+  Expect: record only up or down, and connected or not, for Wi-Fi and Bluetooth after each
+  resume of F7.4; never the controller address or a network name.
   Record: M11.
 - [ ] F11.6 Check that both fans spin under the F5 CPU and GPU loads (one owner reported a
   stalled fan):
@@ -868,3 +877,113 @@ beside the section it names.
   Expect: record whether `Live limits:` stays `in force (read back now)` on each charger,
   and any drop in package power, flicker or slowdown.
   Record: M11.
+
+## F12. Platform rows in doctor
+
+`doctor` now names what can hold the GPU back: `GPU-services`, `GPU-power-limit`,
+`GPU-outputs`, and the `Platform-profile`, `BIOS`, `Charger` and `Fans` rows that
+[Platform, BIOS, charger and fan rows in doctor](TROUBLESHOOTING.md#platform-bios-charger-and-fan-rows-in-doctor)
+describes. Each item here puts a raw read beside the row, so the row is checked against
+sysfs and the driver, not against itself. Where F11 already holds the raw read, the item
+names it and adds only the comparison. Run this section beside F11, before F10. It only
+reads: no `nvidia-smi` write, no sysfs write and no `systemctl` change.
+
+- [ ] F12.1 Compare the platform profile with the `Platform-profile` row:
+
+  ```bash
+  grep -H . /sys/class/platform-profile/*/name /sys/class/platform-profile/*/profile /sys/class/platform-profile/*/choices
+  cat /sys/firmware/acpi/platform_profile /sys/firmware/acpi/platform_profile_choices
+  uname -r
+  legion-powerctl doctor
+  ```
+
+  Expect: the row names the profile and choices of the handler named
+  `lenovo-wmi-gamezone`, or of the legacy file when there is no such handler, and says
+  which one it read. Record the kernel version beside it.
+  Record: M12.
+- [ ] F12.2 In each platform profile F11.3 visits, under its load, compare the driver's
+  power limits with the `GPU-power-limit` row:
+
+  ```bash
+  nvidia-smi -q -d POWER
+  legion-powerctl doctor
+  ```
+
+  Expect: the row's enforced and default limits are the ones `nvidia-smi` prints. Record
+  whether the row WARNs in each profile and which cause it names. The power and FPS
+  readings stay in F11.3.
+  Record: M12.
+- [ ] F12.3 With the `nvidia-powerd` states F11.2 found, compare them with the
+  `GPU-services` row:
+
+  ```bash
+  systemctl is-enabled nvidia-powerd
+  systemctl is-active nvidia-powerd
+  legion-powerctl doctor
+  ```
+
+  Expect: the row quotes both states as `systemctl` prints them, and WARNs with
+  `sudo systemctl enable --now nvidia-powerd` exactly when the unit is not installed, or
+  installed but not both active and enabled.
+  Record: M12.
+- [ ] F12.4 On the barrel charger and on the USB-C charger of F11.7, compare the power
+  supplies with the `Charger` row and `status --json`:
+
+  ```bash
+  grep -H . /sys/class/power_supply/*/type /sys/class/power_supply/*/online
+  grep -H . /sys/class/power_supply/*/usb_type /sys/class/power_supply/*/voltage_now /sys/class/power_supply/*/current_now
+  legion-powerctl doctor
+  legion-powerctl status --json
+  ```
+
+  Expect: on the barrel the row is `OK` with the AC adapter; on USB-C it WARNs, and the
+  watts in the row and in `platform.charger` are `voltage_now` times `current_now` of the
+  online USB supply (microvolts times microamps), or `not reported` when `usb_type` has no
+  bracketed `PD` mode. The sustained-load results stay in F11.7.
+  Record: M12.
+- [ ] F12.5 In hybrid and in dGPU-only mode, compare the connectors F11.4 found with the
+  `GPU-outputs` row, and check that `status` leaves an asleep dGPU asleep. Take
+  `<address>` from doctor's `GPU` row:
+
+  ```bash
+  ls -l /sys/class/drm/
+  cat /sys/bus/pci/devices/<address>/power/runtime_status
+  legion-powerctl status --json
+  cat /sys/bus/pci/devices/<address>/power/runtime_status
+  legion-powerctl doctor
+  ```
+
+  Expect: `platform.dgpu_outputs`, and the NVIDIA part of the row, list exactly the
+  connectors whose card links to the NVIDIA address, with the states
+  `grep . /sys/class/drm/card*-*/status` shows; the row also lists the other cards'
+  connectors. When the first `runtime_status` reads `suspended`, the second reads it too.
+  Record: M12.
+- [ ] F12.6 At idle and under the F5 load of F11.6, compare the fan inputs with the `Fans`
+  row:
+
+  ```bash
+  grep -H . /sys/class/hwmon/*/name
+  grep -H . /sys/class/hwmon/*/fan*_input
+  legion-powerctl doctor
+  ```
+
+  Expect: the row lists the same fans grouped by sensor name, with readings close to the
+  raw ones (they are read moments apart), and WARNs only when `fan1` or `fan2` reads
+  0 rpm while the other on the same chip spins above 1000 rpm. Record whether a third
+  fan reads 0 rpm at idle; it is listed but never compared. The fan readings under load
+  stay in F11.6.
+  Record: M12.
+- [ ] F12.7 After any apply (the boot apply counts), compare the BIOS that F11.1 records
+  with what the apply stored and the `BIOS` row:
+
+  ```bash
+  cat /sys/class/dmi/id/bios_version /sys/class/dmi/id/bios_date
+  grep BIOS_ /run/legion-powerctl/last-apply.env
+  legion-powerctl doctor
+  ```
+
+  Expect: `BIOS_VERSION` and `BIOS_DATE` equal the DMI values, and the row reads
+  `as recorded by the last apply`. After a BIOS update and reboot the record is of the
+  new boot, so the row compares the new BIOS with itself; it reads
+  `no apply in this boot has recorded it` until an apply runs.
+  Record: M12.

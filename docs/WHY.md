@@ -69,6 +69,10 @@ GeForce laptop drivers commonly refuse `nvidia-smi -pl` as not supported, includ
 recent Legions. When the driver refuses a control, the key is skipped with a warning and
 the CPU limits still apply; it is not an error.
 
+`doctor` names the fixes for a stopped `nvidia-powerd` and for a platform profile that
+holds the GPU back, but it never enables a unit or writes the platform profile, and it
+adds no file: the BIOS version and date it compares ride in `last-apply.env`.
+
 The harness is also a separate binary rather than a `legion-powerctl` subcommand. The
 polkit policy pins `exec.path` to the CLI, so a long-running, load-generating subcommand
 would widen what a retained `auth_admin_keep` grant can reach. The harness samples

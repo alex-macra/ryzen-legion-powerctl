@@ -25,8 +25,8 @@ GPU_KEYS = [
     "max_graphics_clock_mhz", "power_limit_control", "clock_lock_control",
 ]
 GPU_DOCTOR_LABELS = (
-    "GPU", "GPU-services", "GPU-power-limit", "GPU-clocks", "GPU-mode", "GPU-firmware",
-    "GPU-limits",
+    "GPU", "GPU-services", "GPU-power-limit", "GPU-clocks", "GPU-mode", "GPU-outputs",
+    "GPU-firmware", "GPU-limits",
 )
 
 
@@ -426,6 +426,18 @@ class CliContractTest(unittest.TestCase):
         )
         self.assertEqual(list(real["gpu"]), GPU_KEYS)
         self.assertEqual(real["gpu"]["state"], "active")
+        self.assertEqual(model.parse_status(proc.stdout).active_profile, "balanced-plus")
+
+    def test_the_platform_object_has_the_documented_keys_in_order(self):
+        proc = self.run_cli("status", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        real = json.loads(proc.stdout)
+        self.assertEqual(list(real)[-1], "platform", "platform must be the last key")
+        self.assertEqual(
+            list(real["platform"]),
+            ["profile", "choices", "bios_version", "bios_date", "charger", "dgpu_outputs"],
+        )
+        self.assertEqual(list(real["platform"]["charger"]), ["source", "watts"])
         self.assertEqual(model.parse_status(proc.stdout).active_profile, "balanced-plus")
 
     def test_a_gui_save_keeps_the_gpu_keys_it_does_not_edit(self):

@@ -23,6 +23,7 @@ cat > "$TMP/bin/systemctl" <<'EOF_SYSTEMCTL'
 case "$*" in
     "is-enabled "*) printf 'enabled\n' ;;
     "is-active tlp.service") printf 'active\n' ;;
+    "is-active nvidia-powerd.service") printf 'active\n' ;;
     "is-active "*) printf 'inactive\n' ;;
 esac
 EOF_SYSTEMCTL

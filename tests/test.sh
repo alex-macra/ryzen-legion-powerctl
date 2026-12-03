@@ -653,7 +653,7 @@ assert_eq "$declared_keys_text" "$written_keys" \
     'a written profile no longer carries exactly PROFILE_KEYS, in order'
 
 run_cli apply keytable >/dev/null
-state_keys="$(grep -o '^[A-Z_]*=' "$STATE/last-apply.env" | tr -d '=' | grep -vE '^(PROFILE|RESULT|VERIFIED|BOOST_APPLIED|GPU_POWER_APPLIED|GPU_CLOCK_APPLIED|TRIGGER|APPLIED_AT)$')"
+state_keys="$(grep -o '^[A-Z_]*=' "$STATE/last-apply.env" | tr -d '=' | grep -vE '^(PROFILE|RESULT|VERIFIED|BOOST_APPLIED|GPU_POWER_APPLIED|GPU_CLOCK_APPLIED|TRIGGER|BIOS_VERSION|BIOS_DATE|APPLIED_AT)$')"
 assert_eq "$declared_keys_text" "$state_keys" \
     'last-apply.env no longer carries exactly PROFILE_KEYS, in order'
 

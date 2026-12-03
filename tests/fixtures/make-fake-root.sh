@@ -31,6 +31,9 @@ LOG="$FAKE_ROOT/commands.log"
 RYZENADJ_STATE="$FAKE_ROOT/ryzenadj-limits"
 HWMON="$FAKE_ROOT/sys/class/hwmon"
 POWER_SUPPLY="$FAKE_ROOT/sys/class/power_supply"
+USBC_SUPPLY="$POWER_SUPPLY/ucsi-source-psy-USBC000:001"
+ACPI_PLATFORM_PROFILE="$FAKE_ROOT/sys/firmware/acpi/platform_profile"
+PLATFORM_PROFILES="$FAKE_ROOT/sys/class/platform-profile"
 PCI_DEVICES="$FAKE_ROOT/sys/bus/pci/devices"
 GPU_PCI="$PCI_DEVICES/0000:01:00.0"
 IGPU_PCI="$PCI_DEVICES/0000:06:00.0"
@@ -40,7 +43,8 @@ FAKE_EXTRA_POLICIES="${LEGION_FAKE_EXTRA_POLICIES:-0}"
 FAKE_BOOST_SHAPE="${LEGION_FAKE_BOOST_SHAPE:-amd-pstate-611}"
 
 mkdir -p "$PROFILES" "$STATE" "$SYSFS/cpufreq/policy0" "$DMI" "$EFIVARS" "$MODULES" \
-    "$FAKEBIN" "$DEV" "$HWMON/hwmon0" "$HWMON/hwmon1" "$POWER_SUPPLY/BAT0" "$POWER_SUPPLY/ADP0"
+    "$FAKEBIN" "$DEV" "$HWMON/hwmon0" "$HWMON/hwmon1" "$POWER_SUPPLY/BAT0" "$POWER_SUPPLY/ADP0" \
+    "$USBC_SUPPLY" "${ACPI_PLATFORM_PROFILE%/*}" "$PLATFORM_PROFILES/platform-profile-0"
 : > "$LOG"
 
 cp "$FIXTURE_REPO/profiles/balanced-plus.conf" "$PROFILES/balanced-plus.conf"
@@ -69,6 +73,17 @@ printf 'LENOVO\n' > "$DMI/sys_vendor"
 printf '83RU\n' > "$DMI/product_name"
 printf 'Legion Pro 7 16ARX10\n' > "$DMI/product_family"
 printf 'Legion Pro 7 16ARX10\n' > "$DMI/product_version"
+# Illustrative BIOS strings in the 83RU's reported form, not a recorded reading.
+printf 'SMCN19WW\n' > "$DMI/bios_version"
+printf '06/18/2025\n' > "$DMI/bios_date"
+
+# The platform profile as both the legacy firmware file and a lenovo-wmi-gamezone class
+# device, which the CLI reads and never writes.
+printf '%s\n' "${LEGION_FAKE_PLATFORM_PROFILE:-balanced}" > "$ACPI_PLATFORM_PROFILE"
+printf 'low-power balanced performance custom\n' > "${ACPI_PLATFORM_PROFILE}_choices"
+printf 'lenovo-wmi-gamezone\n' > "$PLATFORM_PROFILES/platform-profile-0/name"
+printf 'low-power balanced performance custom\n' > "$PLATFORM_PROFILES/platform-profile-0/choices"
+printf '%s\n' "${LEGION_FAKE_PLATFORM_PROFILE:-balanced}" > "$PLATFORM_PROFILES/platform-profile-0/profile"
 
 printf '1200000\n' > "$SYSFS/cpufreq/policy0/cpuinfo_min_freq"
 printf '5460000\n' > "$SYSFS/cpufreq/policy0/cpuinfo_max_freq"
@@ -113,6 +128,7 @@ ln -sfn ../cpufreq/policy0 "$SYSFS/cpu0/cpufreq"
 # DRM device links are relative, as in sysfs, so readlink -f lands on the PCI directory.
 mkdir -p "$PCI_DEVICES/0000:00:00.0" "$GPU_PCI/power" "$IGPU_PCI" \
     "$DRM/card0" "$DRM/card1" "$DRM/card1-eDP-1" "$DRM/card0-DP-1" \
+    "$DRM/card0-HDMI-A-1" "$DRM/card1-DP-2" \
     "$MODULES/nvidia" "$MODULES/lenovo_wmi_gamezone" \
     "$FW_ATTRS/lenovo-wmi-other/attributes/ppt_pl1_spl" \
     "$FW_ATTRS/lenovo-wmi-other/attributes/ppt_pl2_sppt" \
@@ -130,6 +146,8 @@ ln -sfn ../../../bus/pci/devices/0000:01:00.0 "$DRM/card0/device"
 ln -sfn ../../../bus/pci/devices/0000:06:00.0 "$DRM/card1/device"
 printf 'connected\n' > "$DRM/card1-eDP-1/status"
 printf 'disconnected\n' > "$DRM/card0-DP-1/status"
+printf 'disconnected\n' > "$DRM/card0-HDMI-A-1/status"
+printf 'disconnected\n' > "$DRM/card1-DP-2/status"
 printf '580.95.05\n' > "$MODULES/nvidia/version"
 
 fake_add_policy() {
@@ -264,14 +282,24 @@ printf '%s\n' "${LEGION_FAKE_TCCD_MC:-65000}" > "$HWMON/hwmon0/temp3_input"
 printf 'Tccd2\n' > "$HWMON/hwmon0/temp4_label"
 printf '%s\n' "${LEGION_FAKE_TCCD2_MC:-63000}" > "$HWMON/hwmon0/temp4_input"
 
-printf 'legion\n' > "$HWMON/hwmon1/name"
+# LenovoLegionLinux names its hwmon legion_hwmon. fan1 stays the first fan input, the
+# one legion-powerbench samples.
+printf 'legion_hwmon\n' > "$HWMON/hwmon1/name"
 printf '%s\n' "${LEGION_FAKE_FAN_RPM:-3000}" > "$HWMON/hwmon1/fan1_input"
+printf '%s\n' "${LEGION_FAKE_FAN2_RPM:-3000}" > "$HWMON/hwmon1/fan2_input"
 
 printf 'Battery\n' > "$POWER_SUPPLY/BAT0/type"
 printf '%s\n' "${LEGION_FAKE_BATTERY_UW:-0}" > "$POWER_SUPPLY/BAT0/power_now"
 # The mains adapter the CLI reads to pick AC_PROFILE or BATTERY_PROFILE; online 1 is AC.
 printf 'Mains\n' > "$POWER_SUPPLY/ADP0/type"
 printf '%s\n' "${LEGION_FAKE_AC_ONLINE:-1}" > "$POWER_SUPPLY/ADP0/online"
+# A UCSI USB-C port, offline unless LEGION_FAKE_USBC_ONLINE says otherwise; online it
+# holds a 20 V, 5 A PD contract, 100 W.
+printf 'USB\n' > "$USBC_SUPPLY/type"
+printf '%s\n' "${LEGION_FAKE_USBC_ONLINE:-0}" > "$USBC_SUPPLY/online"
+printf 'C [PD] PD_PPS\n' > "$USBC_SUPPLY/usb_type"
+printf '20000000\n' > "$USBC_SUPPLY/voltage_now"
+printf '5000000\n' > "$USBC_SUPPLY/current_now"
 
 # turbostat is invoked as `sudo -n turbostat ... -- sleep N`, so the fixture needs a
 # sudo that runs the rest of the line rather than a real privilege escalation.
@@ -485,8 +513,11 @@ esac
 if [[ -n "$unit_state" && ( "${1:-}" == is-enabled || "${1:-}" == is-active ) ]]; then
     if [[ "$1" == is-enabled ]]; then
         [[ "$unit_state" != not-found ]] || { printf 'not-found\n'; exit 1; }
-        printf 'enabled\n'
-        exit 0
+        enabled=enabled
+        [[ "$2" != nvidia-powerd.service ]] || enabled="${LEGION_FAKE_NVIDIA_POWERD_ENABLED:-enabled}"
+        printf '%s\n' "$enabled"
+        [[ "$enabled" == enabled ]]
+        exit
     fi
     [[ "$unit_state" != not-found ]] || unit_state=inactive
     printf '%s\n' "$unit_state"
@@ -556,6 +587,9 @@ FAKE_ENV=(
     LEGION_POWERCTL_DRM_ROOT="$DRM"
     LEGION_POWERCTL_FIRMWARE_ATTRS_ROOT="$FW_ATTRS"
     LEGION_POWERCTL_POWER_SUPPLY_ROOT="$POWER_SUPPLY"
+    LEGION_POWERCTL_ACPI_PLATFORM_PROFILE="$ACPI_PLATFORM_PROFILE"
+    LEGION_POWERCTL_PLATFORM_PROFILE_ROOT="$PLATFORM_PROFILES"
+    LEGION_POWERCTL_HWMON_ROOT="$HWMON"
     LEGION_POWERCTL_BOOT_ID_PATH="$FAKE_ROOT/boot_id"
     LEGION_POWERCTL_RYZENADJ_BIN="$FAKEBIN/ryzenadj"
     LEGION_POWERCTL_POWERPROFILESCTL_BIN="$FAKEBIN/powerprofilesctl"
