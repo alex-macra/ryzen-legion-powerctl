@@ -28,6 +28,7 @@ OK    Platform-profile         balanced (lenovo-wmi-gamezone; choices: low-power
 OK    BIOS                     SMCN19WW (06/18/2025); no apply in this boot has recorded it
 OK    Charger                  AC adapter online (Mains); no USB-C supply online; sysfs does not report the adapter's watts
 OK    Fans                     legion_hwmon: fan1 3000 rpm, fan2 3000 rpm
+OK    Charge-mode              conservation off, rapid charge off (/sys/class/power_supply/BAT0/charge_types); BATTERY_CONSERVATION is not set, so the firmware's setting is left alone
 OK    systemd                  /usr/bin/systemctl
 OK    Reapply                  off
 

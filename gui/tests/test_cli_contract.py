@@ -492,6 +492,22 @@ class CliContractTest(unittest.TestCase):
         self.assertEqual(list(profiles["x3d"])[-2:], ["gpu_clock_max_mhz", "x3d_mode"])
         self.assertEqual(model.parse_status(proc.stdout).active_profile, "balanced-plus")
 
+    def test_the_battery_object_follows_x3d_and_the_gui_still_parses_the_document(self):
+        proc = self.run_cli("status", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        real = json.loads(proc.stdout)
+        expected = {
+            "control": "charge_types",
+            "conservation": "off",
+            "rapid_charge": "off",
+            "configured": None,
+        }
+        self.assertEqual(real["battery"], expected)
+        self.assertEqual(list(real["battery"]), list(expected))
+        keys = list(real)
+        self.assertEqual(keys.index("x3d") + 1, keys.index("battery"), "battery must follow x3d")
+        self.assertEqual(model.parse_status(proc.stdout).active_profile, "balanced-plus")
+
     def test_status_carries_the_gpu_keys_of_each_profile_and_the_limits_set(self):
         proc = self.run_cli(
             "configure", "gpu", "--stapm", "50", "--slow", "55", "--fast", "60", "--temp", "80",

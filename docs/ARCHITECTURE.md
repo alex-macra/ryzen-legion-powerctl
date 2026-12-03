@@ -3,7 +3,7 @@
 ## Components
 
 - `/usr/bin/legion-powerctl`: validation, profile management, hardware writes, and diagnostics
-- `/etc/legion-powerctl/config.conf`: selected boot profile, optional `AC_PROFILE` and `BATTERY_PROFILE` that an apply without a PROFILE picks by the mains adapter under `/sys/class/power_supply`, and `REAPPLY_ON`
+- `/etc/legion-powerctl/config.conf`: selected boot profile, optional `AC_PROFILE` and `BATTERY_PROFILE` that an apply without a PROFILE picks by the mains adapter under `/sys/class/power_supply`, `REAPPLY_ON`, and `BATTERY_CONSERVATION`, which `battery conservation` sets and an apply without a PROFILE holds
 - `/etc/legion-powerctl/profiles.d/*.conf`: user-editable profiles
 - `/usr/lib/systemd/system/legion-powerctl.service`: one-shot boot application
 - `/usr/lib/systemd/system/legion-powerctl-reapply@.service`: one-shot reapply of the boot profile after an event, `apply --event %i`, with the boot unit's hardening; only its `resume` instance is ever enabled, into the four sleep targets
@@ -50,7 +50,7 @@ the CLI being one copyable file. Instead of directories, the file is divided by
 | Configuration and profile loading | `load_global_config`, `load_profile`, `try_load_profile` |
 | Validation | `validate_profile` and the frequency rules |
 | Writing configuration and profiles | `write_global_config`, `write_profile`, `print_profile` |
-| Hardware application | `run_or_print`, `write_sysfs`, and the `apply_*` steps, with `apply_gpu` last |
+| Hardware application | `run_or_print`, `write_sysfs`, and the `apply_*` steps, with `apply_gpu` last; `apply_battery_conservation` runs before the profile loads, and only for an apply that took the boot profile from `config.conf` |
 | Commands: profiles | `apply`, `configure`, `wizard`, `select`, `list`, `show`, `delete` |
 | Status | `collect_status` and the text, JSON and Waybar renderers |
 | Doctor | the diagnostic checks and DMI, lockdown and Secure Boot probes |
@@ -131,6 +131,10 @@ sidebar because those are what it acts on.
    only that.
 8. Record a small runtime status file after success.
 
+An apply without a PROFILE (boot, an event, or a plain `apply`) first holds
+`BATTERY_CONSERVATION`, when `config.conf` sets it, through the one charge-mode attribute the
+battery driver offers. A problem there is a warning and never changes the apply's result.
+
 The power-profile request is nonfatal because desktop implementations differ. Missing RyzenAdj is fatal because the central power limits cannot be applied without it.
 
 ## Persistence model
@@ -161,4 +165,4 @@ other command still refuses a held lock at once. There is no daemon, delay, retr
 
 ## Scope boundaries
 
-The project intentionally avoids fan EC writes, GPU limits outside the NVIDIA driver's own interface and reported range, GPU voltage or clock offsets, Lenovo cTGP/PPAB writes, persistence-mode changes, CPU voltage offsets, VBIOS changes, and automatic periodic enforcement. Those features have different risk and support characteristics and should not be hidden behind a generic CPU-limit profile.
+The project intentionally avoids fan EC writes, GPU limits outside the NVIDIA driver's own interface and reported range, GPU voltage or clock offsets, Lenovo cTGP/PPAB writes, persistence-mode changes, CPU voltage offsets, VBIOS changes, rapid-charge writes, custom charge thresholds, and automatic periodic enforcement. Those features have different risk and support characteristics and should not be hidden behind a generic CPU-limit profile.

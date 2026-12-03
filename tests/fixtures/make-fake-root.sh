@@ -39,14 +39,16 @@ GPU_PCI="$PCI_DEVICES/0000:01:00.0"
 IGPU_PCI="$PCI_DEVICES/0000:06:00.0"
 DRM="$FAKE_ROOT/sys/class/drm"
 FW_ATTRS="$FAKE_ROOT/sys/class/firmware-attributes"
-X3D_DRIVER="$FAKE_ROOT/sys/bus/platform/drivers/amd_x3d_vcache"
+PLATFORM_BUS="$FAKE_ROOT/sys/bus/platform"
+X3D_DRIVER="$PLATFORM_BUS/drivers/amd_x3d_vcache"
 X3D_ATTR="$FAKE_ROOT/sys/devices/platform/AMDI0101:00/amd_x3d_mode"
 FAKE_EXTRA_POLICIES="${LEGION_FAKE_EXTRA_POLICIES:-0}"
 FAKE_BOOST_SHAPE="${LEGION_FAKE_BOOST_SHAPE:-amd-pstate-611}"
 
 mkdir -p "$PROFILES" "$STATE" "$SYSFS/cpufreq/policy0" "$DMI" "$EFIVARS" "$MODULES" \
     "$FAKEBIN" "$DEV" "$HWMON/hwmon0" "$HWMON/hwmon1" "$POWER_SUPPLY/BAT0" "$POWER_SUPPLY/ADP0" \
-    "$USBC_SUPPLY" "${ACPI_PLATFORM_PROFILE%/*}" "$PLATFORM_PROFILES/platform-profile-0"
+    "$USBC_SUPPLY" "${ACPI_PLATFORM_PROFILE%/*}" "$PLATFORM_PROFILES/platform-profile-0" \
+    "$PLATFORM_BUS"
 : > "$LOG"
 
 cp "$FIXTURE_REPO/profiles/balanced-plus.conf" "$PROFILES/balanced-plus.conf"
@@ -213,6 +215,42 @@ fake_add_x3d_driver() {
     ln -sfn ../../../../devices/platform/AMDI0101:00 "$X3D_DRIVER/AMDI0101:00"
 }
 
+# ideapad_acpi bound to VPC2004:00 with conservation_mode VALUE. The files live under
+# sys/devices/platform, and the driver entry is the relative symlink sysfs has. Prints the
+# attribute path.
+fake_add_ideapad() {
+    local dev="$FAKE_ROOT/sys/devices/platform/VPC2004:00"
+    mkdir -p "$dev" "$PLATFORM_BUS/drivers/ideapad_acpi"
+    printf '%s\n' "$1" > "$dev/conservation_mode"
+    ln -sfn ../../../../devices/platform/VPC2004:00 "$PLATFORM_BUS/drivers/ideapad_acpi/VPC2004:00"
+    printf '%s' "$dev/conservation_mode"
+}
+
+# LenovoLegionLinux with battery_conservation CONS and rapidcharge RAPID (empty leaves it
+# out). device is the kernel 7.0 layout, bus/platform/devices/legion; driver is the older
+# one, linked only from bus/platform/drivers/legion/PNP0C09:00. Prints the
+# battery_conservation path.
+fake_add_legion_module() {
+    local layout="$1" cons="$2" rapid="${3:-}" name dev
+    case "$layout" in
+        device) name=legion ;;
+        driver) name=PNP0C09:00 ;;
+        *) printf 'fake_add_legion_module: unknown layout %s\n' "$layout" >&2; return 1 ;;
+    esac
+    dev="$FAKE_ROOT/sys/devices/platform/$name"
+    mkdir -p "$dev"
+    printf '%s\n' "$cons" > "$dev/battery_conservation"
+    [[ -z "$rapid" ]] || printf '%s\n' "$rapid" > "$dev/rapidcharge"
+    if [[ "$layout" == device ]]; then
+        mkdir -p "$PLATFORM_BUS/devices"
+        ln -sfn ../../../devices/platform/legion "$PLATFORM_BUS/devices/legion"
+    else
+        mkdir -p "$PLATFORM_BUS/drivers/legion"
+        ln -sfn ../../../../devices/platform/PNP0C09:00 "$PLATFORM_BUS/drivers/legion/PNP0C09:00"
+    fi
+    printf '%s' "$dev/battery_conservation"
+}
+
 FAKE_CLI="$FIXTURE_REPO/bin/legion-powerctl"
 
 run_cli() {
@@ -325,6 +363,9 @@ printf '%s\n' "${LEGION_FAKE_FAN2_RPM:-3000}" > "$HWMON/hwmon1/fan2_input"
 
 printf 'Battery\n' > "$POWER_SUPPLY/BAT0/type"
 printf '%s\n' "${LEGION_FAKE_BATTERY_UW:-0}" > "$POWER_SUPPLY/BAT0/power_now"
+# ideapad's charge_types in its 6.19 read form: rapid charge (Fast) offered, Standard
+# selected, so conservation and rapid charge both read off.
+printf 'Fast [Standard] Long_Life\n' > "$POWER_SUPPLY/BAT0/charge_types"
 # The mains adapter the CLI reads to pick AC_PROFILE or BATTERY_PROFILE; online 1 is AC.
 printf 'Mains\n' > "$POWER_SUPPLY/ADP0/type"
 printf '%s\n' "${LEGION_FAKE_AC_ONLINE:-1}" > "$POWER_SUPPLY/ADP0/online"
@@ -626,6 +667,7 @@ FAKE_ENV=(
     LEGION_POWERCTL_PLATFORM_PROFILE_ROOT="$PLATFORM_PROFILES"
     LEGION_POWERCTL_HWMON_ROOT="$HWMON"
     LEGION_POWERCTL_X3D_DRIVER_DIR="$X3D_DRIVER"
+    LEGION_POWERCTL_PLATFORM_BUS_ROOT="$PLATFORM_BUS"
     LEGION_POWERCTL_BOOT_ID_PATH="$FAKE_ROOT/boot_id"
     LEGION_POWERCTL_RYZENADJ_BIN="$FAKEBIN/ryzenadj"
     LEGION_POWERCTL_POWERPROFILESCTL_BIN="$FAKEBIN/powerprofilesctl"

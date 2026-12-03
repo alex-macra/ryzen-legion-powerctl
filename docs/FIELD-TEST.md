@@ -1154,3 +1154,158 @@ the cache list and of the frequency list in the `CCD-map` row.
   restore line is printed and the `X3D:` line still ends with `mode cache`.
   Whether boot persistence stays is decided in F10.2.
   Record: M13.
+
+## F14. Battery charge mode
+
+These items check hardware assumptions the charge-mode support was built on; none of them is
+verified on this machine, so treat each as a claim to confirm or refute. The tool takes the
+first `Battery` supply whose `charge_types` lists `Long_Life` or cannot be read, else
+ideapad_acpi's `conservation_mode`, else LenovoLegionLinux's `battery_conservation`;
+`<file>` below is the one the `Charge-mode` row names. The only writes here are the tool's own `battery`
+commands: never write these attributes by hand, never turn rapid charge on for a check,
+and never touch `charge_behaviour`, a different control this tool neither reads nor writes.
+Run this section before F10.
+
+- [ ] F14.1 Find the controls the kernel exposes:
+
+  ```bash
+  uname -r
+  ls /sys/class/power_supply/
+  cat /sys/class/power_supply/BAT*/charge_types
+  ls /sys/bus/platform/drivers/ideapad_acpi/ /sys/bus/platform/devices/legion/ /sys/bus/platform/drivers/legion/
+  ```
+
+  Expect: record each output; a directory `ls` cannot open is a finding, not a failure.
+  The assumption to check is that the battery is `BAT0`, that `ideapad_acpi` lists a
+  `VPC2004:` device, and that on kernel 6.19 or newer `charge_types` reads like
+  `Fast [Standard] Long_Life`, with `Fast` only when the firmware supports rapid charge.
+  If LenovoLegionLinux is loaded, record whether its attributes sit under
+  `devices/legion/` or `drivers/legion/PNP0C09:00/`.
+  Record: M14.
+- [ ] F14.2 Read the charge mode as your own user, never with `sudo`, and compare it with
+  the raw reads of F14.1:
+
+  ```bash
+  legion-powerctl battery status
+  legion-powerctl doctor
+  legion-powerctl status --json
+  cat /sys/class/power_supply/BAT*/charge_types
+  ```
+
+  Expect: `battery status` prints `Charge control:  <control> (<file>)`,
+  `Conservation:    <on|off>`, `Rapid charge:    <on|off|not exposed>` and
+  `Configured:      not set; the firmware's setting is left alone`; the `OK` `Charge-mode`
+  row reads
+  `conservation <on|off>, rapid charge <on|off|not exposed> (<file>); BATTERY_CONSERVATION is not set, so the firmware's setting is left alone`;
+  and the JSON `battery` object, right after `x3d`, holds the same `control`,
+  `conservation` and `rapid_charge` with `"configured":null`. All of it matches the
+  bracketed token of the raw read. `Conservation:    unreadable` as your own user means
+  either that the attribute is not world-readable or that the kernel refused the read
+  because the firmware reports conservation and rapid charge both on. Compare with
+  `sudo cat <file>`: if it reads, record a permission problem; if it fails too, record
+  both modes on. The last `cat` reads the same as in F14.1: a read changes nothing.
+  Record: M14.
+- [ ] F14.3 With rapid charge off, turn conservation on, then let the battery charge with the
+  charger plugged in and read where charging stops:
+
+  ```bash
+  sudo legion-powerctl battery conservation on
+  cat /sys/class/power_supply/BAT*/charge_types
+  legion-powerctl battery status
+  cat /sys/class/power_supply/BAT*/capacity /sys/class/power_supply/BAT*/status
+  ```
+
+  Expect:
+  `Battery conservation is on; BATTERY_CONSERVATION=on in /etc/legion-powerctl/config.conf holds it at every boot apply.`,
+  after
+  `WARNING: Rapid charge cannot be read through <control>, so if the firmware had it on, the driver turns it off as conservation goes on.`
+  when rapid charge is `not exposed` or `unreadable`; the tool then goes ahead. The raw read shows `[Long_Life]` (or `1`), and
+  `battery status` shows `Conservation:    on` and
+  `Configured:      BATTERY_CONSERVATION=on`. Record the capacity at which `status` stops
+  reading `Charging`; no value is predicted.
+  Record: M14.
+- [ ] F14.4 Look for a deprecation line in the kernel log:
+
+  ```bash
+  sudo journalctl -k -b | grep -i -e conservation -e charge_types
+  ```
+
+  Expect: record every line, or none. The assumption is that only `conservation_mode`
+  logs a deprecation warning on 6.17 or newer, and the tool never reads it while
+  `charge_types` is present.
+  Record: M14.
+- [ ] F14.5 Check that conservation survives a reboot with the boot service enabled, then a
+  suspend and resume. Run `sudo legion-powerctl enable` first if the first line does not
+  print `enabled`:
+
+  ```bash
+  systemctl is-enabled legion-powerctl.service
+  # reboot, then:
+  journalctl -b -u legion-powerctl.service --no-pager
+  cat /sys/class/power_supply/BAT*/charge_types
+  systemctl suspend
+  # resume, then:
+  cat /sys/class/power_supply/BAT*/charge_types
+  legion-powerctl doctor
+  ```
+
+  Expect: the boot journal shows `Battery conservation is already on (BATTERY_CONSERVATION).`
+  when the firmware kept it, or `Battery conservation set to on (BATTERY_CONSERVATION).`
+  when the tool had to write it; record which. Both raw reads show `[Long_Life]` (or `1`)
+  and the `Charge-mode` row is `OK` and ends `BATTERY_CONSERVATION=on holds`.
+  Record: M14.
+- [ ] F14.6 Remove the key, then reboot and read what the firmware keeps on its own:
+
+  ```bash
+  sudo legion-powerctl battery conservation unset
+  # reboot, then:
+  cat /sys/class/power_supply/BAT*/charge_types
+  journalctl -b -u legion-powerctl.service --no-pager
+  ```
+
+  Expect:
+  `Removed BATTERY_CONSERVATION from /etc/legion-powerctl/config.conf; the battery charge mode stays as it is and boot leaves it alone.`
+  The boot journal has no `Battery conservation` line. Record the raw read after the
+  reboot: whether the firmware kept conservation on without the tool.
+  Record: M14.
+- [ ] F14.7 Only if the F14.2 `Charge-mode` row already showed `rapid charge on`, check the
+  refusal. Do not turn rapid charge on for this check; otherwise record "not run":
+
+  ```bash
+  cat /sys/class/power_supply/BAT*/charge_types
+  sudo legion-powerctl battery conservation on
+  cat /sys/class/power_supply/BAT*/charge_types
+  ```
+
+  Expect:
+  `ERROR: Rapid charge is on, and turning conservation on would turn it off. legion-powerctl never turns rapid charge off; turn it off first, then run this again. BATTERY_CONSERVATION was not changed.`
+  with exit status 1, and the two raw reads are the same.
+  Record: M14.
+- [ ] F14.8 Turn conservation off, then remove the key so boot leaves the firmware alone
+  again:
+
+  ```bash
+  cat /sys/class/power_supply/BAT*/charge_types
+  sudo legion-powerctl battery conservation off
+  cat /sys/class/power_supply/BAT*/charge_types
+  sudo legion-powerctl battery conservation unset
+  ```
+
+  Expect: `Battery conservation is off; BATTERY_CONSERVATION=off in /etc/legion-powerctl/config.conf holds it at every boot apply.`,
+  or `Battery conservation is already off.` first when F14.6 left it off. The second raw
+  read shows `[Standard]` (or `0`), and rapid charge reads as it did before the command.
+  Record: M14.
+- [ ] F14.9 Only if LenovoLegionLinux is loaded, compare its attributes with what the tool
+  reports; otherwise record "not run":
+
+  ```bash
+  cat /sys/bus/platform/devices/legion/battery_conservation /sys/bus/platform/devices/legion/rapidcharge
+  cat /sys/bus/platform/drivers/legion/PNP0C09:00/battery_conservation /sys/bus/platform/drivers/legion/PNP0C09:00/rapidcharge
+  legion-powerctl doctor
+  legion-powerctl status --json
+  ```
+
+  Expect: record which file the `Charge-mode` row names and which `control` the JSON
+  `battery` object names; `rapid_charge` there matches `rapidcharge` (`1` is `on`). Only
+  one of the two `cat` lines finds the files.
+  Record: M14.

@@ -506,9 +506,17 @@ for reapply_value in resume ac resume,ac none; do
     assert_completion "$reapply_value" "--reapply-on does not offer $reapply_value" \
         legion-powerctl enable --reapply-on ''
 done
+assert_completion 'battery' 'battery is not offered as a subcommand' legion-powerctl ''
+for battery_word in status conservation; do
+    assert_completion "$battery_word" "battery does not offer $battery_word" legion-powerctl battery ''
+done
+for battery_value in on off unset; do
+    assert_completion "$battery_value" "battery conservation does not offer $battery_value" \
+        legion-powerctl battery conservation ''
+done
 
 printf 'Test 34: -h works for the subcommands that consume argv[1] as a profile name\n'
-for subcommand in show list select delete configure wizard status doctor enable disable; do
+for subcommand in show list select delete configure wizard status doctor enable disable battery; do
     assert_contains 'Usage:' "$(run_cli "$subcommand" --help 2>&1 || true)" \
         "$subcommand --help did not print usage"
 done

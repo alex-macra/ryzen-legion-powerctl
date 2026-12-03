@@ -8,7 +8,16 @@ _legion_powerctl_complete() {
 
     if (( COMP_CWORD == 1 )); then
         COMPREPLY=( $(compgen -W 'apply configure wizard select list show delete status
-            doctor repair enable disable restore-frequency baseline version help' -- "$cur") )
+            doctor battery repair enable disable restore-frequency baseline version help' -- "$cur") )
+        return
+    fi
+
+    if [[ "${COMP_WORDS[1]}" == battery ]]; then
+        if (( COMP_CWORD == 2 )); then
+            COMPREPLY=( $(compgen -W 'status conservation' -- "$cur") )
+        elif (( COMP_CWORD == 3 )) && [[ "$prev" == conservation ]]; then
+            COMPREPLY=( $(compgen -W 'on off unset' -- "$cur") )
+        fi
         return
     fi
 

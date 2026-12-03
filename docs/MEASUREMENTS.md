@@ -311,3 +311,26 @@ result that refutes one is as useful as one that confirms it.
 | F13.7 Record and attribute after a reboot | | |
 | F13.8 Boot journal, attribute and `X3D_MODE_APPLIED` | | |
 | F13.9 Back on the daily profile | | |
+
+## M14. Battery charge mode
+
+Status: not run
+
+Every row here tests a hardware assumption the charge-mode support was built on, not a
+verified fact. A result that refutes one is as useful as one that confirms it.
+
+| Check | Result | Notes |
+|---|---|---|
+| F14.1 `uname -r`, power supplies and `charge_types` | | |
+| F14.1 `ideapad_acpi` and LenovoLegionLinux directories | | |
+| F14.2 `battery status`, `Charge-mode` row and JSON `battery` as your own user | | |
+| F14.2 Raw read unchanged after the reads | | |
+| F14.3 Command output and raw read after conservation on | | |
+| F14.3 Capacity at which charging stops | | |
+| F14.4 Kernel log lines | | |
+| F14.5 Boot journal line and raw read after a reboot | | |
+| F14.5 Raw read and `Charge-mode` row after a resume | | |
+| F14.6 Raw read after a reboot with the key unset | | |
+| F14.7 Refusal and raw reads with rapid charge on | | |
+| F14.8 Raw reads before and after conservation off | | |
+| F14.9 LenovoLegionLinux files, control and `rapid_charge` | | |

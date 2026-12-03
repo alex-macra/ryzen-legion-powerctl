@@ -306,6 +306,14 @@ project uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `battery conservation on|off|unset` turns the battery's conservation mode on or off
+  through the vendor driver's own attribute (`charge_types`, ideapad `conservation_mode`
+  or LenovoLegionLinux `battery_conservation`) and keeps it as `BATTERY_CONSERVATION` in
+  `config.conf`, which every apply without a profile then holds; `unset` leaves the
+  firmware's setting alone. Rapid charge is read, never written, so `on` is refused while
+  it is on. `battery status`, a `status` line, a `battery` object in `status --json` and
+  a `Charge-mode` doctor row show the mode read only. FIELD-TEST F14 lists the hardware
+  assumptions to confirm.
 - A profile can set `X3D_MODE=cache` or `frequency` (`configure --x3d-mode`, empty for
   untouched), the scheduling preference the `amd_x3d_vcache` driver offers on dual-CCD
   X3D CPUs. It applies right after EPP under the power-operation lock, is recorded in

@@ -43,6 +43,7 @@ readonly ACPI_PLATFORM_PROFILE="${LEGION_POWERCTL_ACPI_PLATFORM_PROFILE:-/sys/fi
 readonly PLATFORM_PROFILE_ROOT="${LEGION_POWERCTL_PLATFORM_PROFILE_ROOT:-/sys/class/platform-profile}"
 readonly HWMON_ROOT="${LEGION_POWERCTL_HWMON_ROOT:-/sys/class/hwmon}"
 readonly X3D_DRIVER_DIR="${LEGION_POWERCTL_X3D_DRIVER_DIR:-/sys/bus/platform/drivers/amd_x3d_vcache}"
+readonly PLATFORM_BUS_ROOT="${LEGION_POWERCTL_PLATFORM_BUS_ROOT:-/sys/bus/platform}"
 readonly MODULES_LOAD_CONF="${LEGION_POWERCTL_MODULES_LOAD_CONF:-/etc/modules-load.d/legion-powerctl.conf}"
 readonly SMU_BLACKLIST_FILE="${LEGION_POWERCTL_SMU_BLACKLIST_FILE:-/etc/modprobe.d/legion-powerctl-no-ryzen-smu.conf}"
 readonly GUI_LAUNCHER="${LEGION_POWERCTL_GUI_LAUNCHER:-/usr/bin/legion-powerctl-gui}"
@@ -106,6 +107,7 @@ readonly -a POWER_PROFILE_VALUES=(balanced performance power-saver unchanged)
 readonly -a BOOST_VALUES=(on off unchanged)
 readonly -a EPP_VALUES=(performance balance_performance balance_power power unchanged)
 readonly -a X3D_MODE_VALUES=(cache frequency)
+readonly -a BATTERY_CONSERVATION_VALUES=(on off)
 
 if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
     readonly C_BOLD=$'\033[1m'
@@ -138,6 +140,8 @@ Usage:
   legion-powerctl delete PROFILE [--force]
   legion-powerctl status [--json|--waybar]
   legion-powerctl doctor
+  legion-powerctl battery [status]
+  legion-powerctl battery conservation on|off|unset
   legion-powerctl repair balanced-plus [--dry-run]
   legion-powerctl enable [--force] [--reapply-on resume|ac|resume,ac|none]
   legion-powerctl disable
@@ -180,6 +184,11 @@ The systemd service is a one-shot boot service. It has no timer and does not
 remain running after the limits are applied. Resume and AC adapter events
 reapply the boot profile only after an opt-in: 'enable --reapply-on resume,ac'
 sets REAPPLY_ON in config.conf, and 'disable' or '--reapply-on none' clears it.
+
+battery conservation on|off sets BATTERY_CONSERVATION in config.conf and applies
+it now through the battery driver's own attribute; the boot apply holds it.
+Rapid charge is never changed, so 'on' is refused while rapid charge is on.
+'unset' removes the key and leaves the firmware's setting alone.
 
 repair balanced-plus backs up the installed profile and applies 70/75/85 W at
 72 C, balanced mode, stock frequencies, boost on and balance_performance EPP.
@@ -455,6 +464,7 @@ CONFIG_NAMES_PROFILE=0
 REAPPLY_ON=""
 AC_PROFILE=""
 BATTERY_PROFILE=""
+BATTERY_CONSERVATION=""
 BOOT_SOURCE=unknown
 BOOT_KEY=ACTIVE_PROFILE
 BOOT_PROFILE=""
@@ -465,6 +475,7 @@ load_global_config() {
     REAPPLY_ON=""
     AC_PROFILE=""
     BATTERY_PROFILE=""
+    BATTERY_CONSERVATION=""
     refuse_unsafe_file "$CONFIG_FILE"
     [[ -r "$CONFIG_FILE" ]] || return 0
 
@@ -495,6 +506,14 @@ load_global_config() {
                     die "$CONFIG_FILE:$lineno: duplicate key '$key' (first set on line ${source_line[$key]})"
                 source_line[$key]="$lineno"
                 printf -v "$key" '%s' "$value"
+                ;;
+            BATTERY_CONSERVATION)
+                [[ -z "${source_line[$key]:-}" ]] || \
+                    die "$CONFIG_FILE:$lineno: duplicate key '$key' (first set on line ${source_line[$key]})"
+                source_line[$key]="$lineno"
+                [[ -z "$value" ]] || in_list "$value" "${BATTERY_CONSERVATION_VALUES[@]}" || \
+                    die "$CONFIG_FILE:$lineno: BATTERY_CONSERVATION must be on or off (got '$value')"
+                BATTERY_CONSERVATION="$value"
                 ;;
             *) die "$CONFIG_FILE:$lineno: unknown key '$key'" ;;
         esac
@@ -805,12 +824,13 @@ atomic_write() {
     TMP_WRITE=""
 }
 
-# Writes ACTIVE_PROFILE=NAME and keeps AC_PROFILE, BATTERY_PROFILE and REAPPLY_ON, in that
-# order, except the KEYs named after NAME, which are cleared. A file that does not parse is
-# still rewritten, so select stays the repair path, keeping each optional key whose own
-# first line is valid. AC_PROFILE and BATTERY_PROFILE are left set to what was kept.
+# Writes ACTIVE_PROFILE=NAME and keeps AC_PROFILE, BATTERY_PROFILE, REAPPLY_ON and
+# BATTERY_CONSERVATION, in that order, except the KEYs named after NAME, which are cleared.
+# A file that does not parse is still rewritten, so select stays the repair path, keeping
+# each optional key whose own first line is valid. AC_PROFILE and BATTERY_PROFILE are left
+# set to what was kept.
 write_global_config() {
-    local name="$1" old reapply="" content error="" key value
+    local name="$1" old reapply="" conservation="" content error="" key value
     shift
     ensure_config_dirs
     valid_profile_name "$name" || die "Invalid profile name '$name'."
@@ -824,6 +844,13 @@ write_global_config() {
         reapply=""
         warn "Dropped the invalid REAPPLY_ON value '$old' from $CONFIG_FILE; reapply after firmware events is off."
     fi
+    if old="$(config_first_value BATTERY_CONSERVATION)" && [[ -n "$old" ]]; then
+        if in_list "$old" "${BATTERY_CONSERVATION_VALUES[@]}"; then
+            conservation="$old"
+        else
+            warn "Dropped the invalid BATTERY_CONSERVATION value '$old' from $CONFIG_FILE; the battery charge mode is left as the firmware has it."
+        fi
+    fi
     content="$(printf '# Active profile selected by legion-powerctl\nACTIVE_PROFILE=%s\n' "$name")"$'\n'
     for key in AC_PROFILE BATTERY_PROFILE; do
         value=""
@@ -834,29 +861,35 @@ write_global_config() {
         [[ -z "$value" ]] || content+="$key=$value"$'\n'
     done
     [[ -z "$reapply" ]] || content+="REAPPLY_ON=$reapply"$'\n'
+    [[ -z "$conservation" ]] || content+="BATTERY_CONSERVATION=$conservation"$'\n'
     [[ -z "$error" ]] || \
         warn "$CONFIG_FILE could not be read, so only ACTIVE_PROFILE and the valid optional keys were kept: $error"
     atomic_write 0644 "$CONFIG_FILE" "$content" || die "Could not write $CONFIG_FILE."
 }
 
-# Sets REAPPLY_ON to LIST, or removes it when LIST is empty, keeping every other line as
-# it was. With no config.conf, the new one boots balanced, as an absent one does.
-write_reapply_config() {
-    local list="$1" raw line content=""
+# Sets KEY to VALUE as the last line, or removes it when VALUE is empty, keeping every
+# other line as it was. With no config.conf, an empty VALUE creates nothing, and the new
+# one boots balanced, as an absent one does.
+write_config_key() {
+    local key="$1" value="$2" raw line content=""
     ensure_config_dirs
     refuse_unsafe_file "$CONFIG_FILE"
     if [[ ! -e "$CONFIG_FILE" ]]; then
-        [[ -n "$list" ]] || return 0
+        [[ -n "$value" ]] || return 0
         content="$(printf '# Active profile selected by legion-powerctl\nACTIVE_PROFILE=balanced\n')"$'\n'
     else
         while IFS= read -r raw || [[ -n "$raw" ]]; do
             line="$(trim "$raw")"
-            [[ "$line" == *=* && "$(trim "${line%%=*}")" == REAPPLY_ON ]] && continue
+            [[ "$line" == *=* && "$(trim "${line%%=*}")" == "$key" ]] && continue
             content+="$raw"$'\n'
         done < "$CONFIG_FILE"
     fi
-    [[ -z "$list" ]] || content+="REAPPLY_ON=$list"$'\n'
+    [[ -z "$value" ]] || content+="$key=$value"$'\n'
     atomic_write 0644 "$CONFIG_FILE" "$content" || die "Could not write $CONFIG_FILE."
+}
+
+write_reapply_config() {
+    write_config_key REAPPLY_ON "$1"
 }
 
 # Removes the lines that set KEY..., keeping every other line as it was, so a config.conf
@@ -1525,8 +1558,9 @@ cmd_apply() {
         APPLY_TRIGGER=boot
     fi
 
-    local fallback_reason="" source_problem=""
+    local fallback_reason="" source_problem="" from_config=0
     if [[ -z "$profile" ]]; then
+        from_config=1
         load_global_config
         resolve_boot_profile
         if [[ "$BOOT_KEY" != ACTIVE_PROFILE ]] && ! source_problem="$(boot_profile_problem "$BOOT_PROFILE")"; then
@@ -1553,6 +1587,7 @@ cmd_apply() {
 
     [[ "$profile" != powerbench-* || "${APPLY_SCRATCH_OK:-0}" == 1 ]] || \
         die "'$profile' is a legion-powerbench scratch profile; only legion-powerbench applies it, through configure --apply."
+    (( from_config == 0 )) || apply_battery_conservation "$dry_run"
     load_profile "$profile"
     validate_profile "$profile"
     apply_loaded_profile "$profile" "$dry_run" "$boot"
@@ -3388,6 +3423,280 @@ charger_status_text() {
     esac
 }
 
+# The battery charge mode. Conservation is the firmware's own battery-care mode, written
+# only through the vendor driver's attribute and only for BATTERY_CONSERVATION; rapid
+# charge is only ever read. Exactly one control is used, the first of: a Battery supply's
+# charge_types that lists Long_Life or cannot be read, ideapad_acpi conservation_mode,
+# LenovoLegionLinux battery_conservation. Probing stops at the first, so conservation_mode
+# is never read beside charge_types.
+BC_CONTROL="" BC_FILE="" BC_CONSERVATION="" BC_RAPID="" BC_STEP=""
+
+# Sets NAME to on, off or unreadable from a 0/1 attribute.
+battery_bit() {
+    local _bc_value
+    nv_read_file _bc_value "$2"
+    case "$_bc_value" in
+        1) printf -v "$1" on ;;
+        0) printf -v "$1" off ;;
+        *) printf -v "$1" unreadable ;;
+    esac
+}
+
+# Sets BC_CONTROL (charge_types, conservation_mode, legion or empty), BC_FILE,
+# BC_CONSERVATION (on, off, unreadable, or empty without a control) and BC_RAPID (on, off,
+# unreadable or not_exposed). Builtins only; it never fails and writes nothing.
+battery_probe() {
+    local LC_ALL=C supply type file line token selected="" count=0 fast=0 long_life=0
+    local rapid_fallback=not_exposed
+    local -a tokens=()
+    BC_CONTROL="" BC_FILE="" BC_CONSERVATION="" BC_RAPID=""
+    for supply in "$POWER_SUPPLY_ROOT"/*; do
+        nv_read_file type "$supply/type"
+        [[ "$type" == Battery ]] || continue
+        file="$supply/charge_types"
+        regular_file "$file" || continue
+        nv_read_file line "$file"
+        tokens=() selected="" count=0 fast=0 long_life=0
+        [[ -z "$line" ]] || read -r -a tokens <<<"$line" || true
+        for token in "${tokens[@]}"; do
+            if [[ "$token" == \[*\] ]]; then
+                token="${token:1:${#token}-2}"
+                count=$(( count + 1 ))
+                selected="$token"
+            fi
+            [[ "$token" != Fast ]] || fast=1
+            [[ "$token" != Long_Life ]] || long_life=1
+        done
+        [[ -z "$line" ]] || (( long_life == 1 )) || continue
+        BC_CONTROL=charge_types BC_FILE="$file"
+        if (( count == 1 )); then
+            BC_CONSERVATION=off
+            [[ "$selected" != Long_Life ]] || BC_CONSERVATION=on
+            if [[ "$selected" == Fast ]]; then
+                BC_RAPID=on
+            elif (( fast == 1 )); then
+                BC_RAPID=off
+            fi
+        else
+            BC_CONSERVATION=unreadable rapid_fallback=unreadable
+        fi
+        break
+    done
+    if [[ -z "$BC_CONTROL" ]]; then
+        for file in "$PLATFORM_BUS_ROOT"/drivers/ideapad_acpi/VPC2004:*/conservation_mode; do
+            regular_file "$file" || continue
+            BC_CONTROL=conservation_mode BC_FILE="$file"
+            break
+        done
+    fi
+    if [[ -z "$BC_CONTROL" ]]; then
+        for file in "$PLATFORM_BUS_ROOT"/devices/legion/battery_conservation \
+                "$PLATFORM_BUS_ROOT"/drivers/legion/PNP0C09:*/battery_conservation; do
+            regular_file "$file" || continue
+            BC_CONTROL=legion BC_FILE="$file"
+            break
+        done
+    fi
+    [[ -z "$BC_CONTROL" || "$BC_CONTROL" == charge_types ]] || battery_bit BC_CONSERVATION "$BC_FILE"
+    [[ -z "$BC_RAPID" ]] || return 0
+    BC_RAPID="$rapid_fallback"
+    for file in "$PLATFORM_BUS_ROOT"/devices/legion/rapidcharge \
+            "$PLATFORM_BUS_ROOT"/drivers/legion/PNP0C09:*/rapidcharge; do
+        regular_file "$file" || continue
+        battery_bit BC_RAPID "$file"
+        break
+    done
+}
+
+# The literal written to the control for WANT (on or off).
+battery_value() {
+    if [[ "$BC_CONTROL" == charge_types ]]; then
+        if [[ "$1" == on ]]; then printf 'Long_Life'; else printf 'Standard'; fi
+    elif [[ "$1" == on ]]; then
+        printf '1'
+    else
+        printf '0'
+    fi
+}
+
+# Probes and sets BC_STEP for WANT: none, unreadable, already, rapid_on or write.
+battery_plan() {
+    local want="$1"
+    battery_probe
+    if [[ -z "$BC_CONTROL" ]]; then
+        BC_STEP=none
+    elif [[ "$BC_CONSERVATION" == unreadable ]]; then
+        BC_STEP=unreadable
+    elif [[ "$BC_CONSERVATION" == "$want" ]]; then
+        BC_STEP=already
+    elif [[ "$want" == on && "$BC_RAPID" == on ]]; then
+        BC_STEP=rapid_on
+    else
+        BC_STEP="write"
+    fi
+}
+
+battery_rapid_unknown_warning() {
+    [[ "$1" == on && "$BC_RAPID" != off ]] || return 0
+    warn "Rapid charge cannot be read through $BC_CONTROL, so if the firmware had it on, the driver turns it off as conservation goes on."
+}
+
+battery_state_text() {
+    case "$1" in
+        not_exposed) printf 'not exposed' ;;
+        '') printf -- '-' ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
+# The apply step for BATTERY_CONSERVATION, for an apply that resolved the boot profile from
+# config.conf. Without the key it reads and writes nothing; every problem is a warning.
+apply_battery_conservation() {
+    local dry_run="$1" want="$BATTERY_CONSERVATION" value
+    [[ -n "$want" ]] || return 0
+    [[ "$dry_run" == 1 ]] || acquire_mutation_lock
+    battery_plan "$want"
+    case "$BC_STEP" in
+        none) warn "BATTERY_CONSERVATION=$want was not applied: no battery charge-mode control was found." ;;
+        unreadable) warn "BATTERY_CONSERVATION=$want was not applied: $BC_FILE could not be read." ;;
+        rapid_on) warn "BATTERY_CONSERVATION=on was not applied: rapid charge is on, and legion-powerctl never turns it off." ;;
+        already) info "Battery conservation is already $want (BATTERY_CONSERVATION)." ;;
+        *)
+            battery_rapid_unknown_warning "$want"
+            value="$(battery_value "$want")"
+            if ! try_write_sysfs "$dry_run" "$value" "$BC_FILE"; then
+                warn "BATTERY_CONSERVATION=$want was not applied: writing '$value' to $BC_FILE failed."
+            elif [[ "$dry_run" != 1 ]]; then
+                info "Battery conservation set to $want (BATTERY_CONSERVATION)."
+            fi
+            ;;
+    esac
+    return 0
+}
+
+battery_status_json() {
+    local conservation="$BC_CONSERVATION" rapid="$BC_RAPID"
+    [[ "$conservation" == on || "$conservation" == off ]] || conservation=""
+    [[ "$rapid" == on || "$rapid" == off ]] || rapid=""
+    printf '{"control":%s,"conservation":%s,"rapid_charge":%s,"configured":%s}' \
+        "$(json_string_or_null "$BC_CONTROL")" "$(json_string_or_null "$conservation")" \
+        "$(json_string_or_null "$rapid")" "$(json_string_or_null "$BATTERY_CONSERVATION")"
+}
+
+battery_status_line() {
+    local suffix=""
+    [[ -z "$BATTERY_CONSERVATION" ]] || suffix="; BATTERY_CONSERVATION=$BATTERY_CONSERVATION"
+    if [[ -z "$BC_CONTROL" ]]; then
+        printf 'no charge-mode control found%s' "$suffix"
+    else
+        printf 'conservation %s, rapid charge %s (%s)%s' "$BC_CONSERVATION" \
+            "$(battery_state_text "$BC_RAPID")" "$BC_CONTROL" "$suffix"
+    fi
+}
+
+# One Charge-mode row, OK or WARN and never FAIL, after load_global_config. It reads and
+# never writes.
+doctor_battery_row() {
+    local want="$BATTERY_CONSERVATION" tail
+    local -a problems=()
+    BATTERY_DOCTOR_WARNINGS=0
+    battery_probe
+    if [[ -z "$BC_CONTROL" ]]; then
+        if [[ -z "$want" ]]; then
+            doctor_line OK Charge-mode "no charge-mode control found; nothing to manage"
+            return 0
+        fi
+        problems+=("BATTERY_CONSERVATION=$want in $CONFIG_FILE, but no charge-mode control was found")
+    elif [[ "$BC_CONSERVATION" == unreadable ]]; then
+        problems+=("$BC_FILE could not be read; the kernel refuses this read when the firmware reports conservation and rapid charge both on")
+    else
+        [[ "$BC_CONSERVATION" != on || "$BC_RAPID" != on ]] || \
+            problems+=("conservation and rapid charge both read on; they are mutually exclusive")
+        if [[ "$want" == on && "$BC_RAPID" == on && "$BC_CONSERVATION" != on ]]; then
+            problems+=("BATTERY_CONSERVATION=on is not in force because rapid charge is on; legion-powerctl never turns it off. Turn it off first, then run 'sudo legion-powerctl battery conservation on'")
+        elif [[ -n "$want" && "$BC_CONSERVATION" != "$want" ]]; then
+            problems+=("BATTERY_CONSERVATION=$want in $CONFIG_FILE, but conservation is $BC_CONSERVATION; run 'sudo legion-powerctl battery conservation $want'")
+        fi
+    fi
+    if (( ${#problems[@]} > 0 )); then
+        doctor_line WARN Charge-mode "$(join_with '; ' "${problems[@]}")"
+        BATTERY_DOCTOR_WARNINGS=1
+        return 0
+    fi
+    tail="; BATTERY_CONSERVATION is not set, so the firmware's setting is left alone"
+    [[ -z "$want" ]] || tail="; BATTERY_CONSERVATION=$want holds"
+    doctor_line OK Charge-mode "conservation $BC_CONSERVATION, rapid charge $(battery_state_text "$BC_RAPID") ($BC_FILE)$tail"
+}
+
+cmd_battery() {
+    local command="${1:-status}" value
+    case "$command" in
+        status)
+            (( $# <= 1 )) || die "battery status takes no argument; got '$2'."
+            load_global_config
+            battery_probe
+            if [[ -n "$BC_CONTROL" ]]; then
+                printf 'Charge control:  %s (%s)\n' "$BC_CONTROL" "$BC_FILE"
+            else
+                printf 'Charge control:  none found\n'
+            fi
+            printf 'Conservation:    %s\n' "$(battery_state_text "$BC_CONSERVATION")"
+            printf 'Rapid charge:    %s\n' "$(battery_state_text "$BC_RAPID")"
+            if [[ -n "$BATTERY_CONSERVATION" ]]; then
+                printf 'Configured:      BATTERY_CONSERVATION=%s\n' "$BATTERY_CONSERVATION"
+            else
+                printf "Configured:      not set; the firmware's setting is left alone\n"
+            fi
+            if [[ "$BC_CONSERVATION" == on && "$BC_RAPID" == on ]]; then
+                printf 'Note:            conservation and rapid charge both read on; they are mutually exclusive.\n'
+            fi
+            return 0
+            ;;
+        conservation) ;;
+        *) die "Unknown battery command '$command'; use status or conservation." ;;
+    esac
+    (( $# >= 2 )) || die "battery conservation needs on, off or unset."
+    value="$2"
+    in_list "$value" on off unset || die "battery conservation takes on, off or unset; got '$value'."
+    (( $# == 2 )) || die "battery conservation takes one value; got '$3' as well."
+
+    refuse_without_dry_run battery
+    require_root
+    load_global_config
+    acquire_mutation_lock
+    if [[ "$value" == unset ]]; then
+        if ! config_first_value BATTERY_CONSERVATION >/dev/null; then
+            info "BATTERY_CONSERVATION is not set in $CONFIG_FILE; nothing changed."
+            return 0
+        fi
+        write_config_key BATTERY_CONSERVATION ""
+        success "Removed BATTERY_CONSERVATION from $CONFIG_FILE; the battery charge mode stays as it is and boot leaves it alone."
+        return 0
+    fi
+
+    local unchanged="BATTERY_CONSERVATION was not changed." written
+    battery_plan "$value"
+    case "$BC_STEP" in
+        none)
+            die "No battery charge-mode control found (no Battery supply with charge_types, no ideapad_acpi conservation_mode, no legion battery_conservation). $unchanged"
+            ;;
+        unreadable)
+            die "Could not read $BC_FILE, so the charge mode is unknown; the kernel refuses this read when the firmware reports conservation and rapid charge both on. $unchanged"
+            ;;
+        rapid_on)
+            die "Rapid charge is on, and turning conservation on would turn it off. legion-powerctl never turns rapid charge off; turn it off first, then run this again. $unchanged"
+            ;;
+        already) info "Battery conservation is already $value." ;;
+        *)
+            battery_rapid_unknown_warning "$value"
+            written="$(battery_value "$value")"
+            try_write_sysfs 0 "$written" "$BC_FILE" || die "Could not write '$written' to $BC_FILE. $unchanged"
+            ;;
+    esac
+    write_config_key BATTERY_CONSERVATION "$value"
+    success "Battery conservation is $value; BATTERY_CONSERVATION=$value in $CONFIG_FILE holds it at every boot apply."
+}
+
 # Every fan[0-9]_input under every hwmon, grouped by hwmon. Sets FAN_GROUPS, one
 # "name: fan1 N rpm, ..." per hwmon with fans, and FAN_STALLS, one line per hwmon where
 # fan1 or fan2 reads 0 rpm while the other spins above 1000 rpm. Only fan1 and fan2 are
@@ -3490,6 +3799,7 @@ collect_status() {
     nvidia_probe 0
     platform_probe
     charger_probe
+    battery_probe
 }
 
 show_frequency_summary() {
@@ -3709,6 +4019,7 @@ cmd_status_json() {
     printf ',"cpu_driver":%s' "$(json_string_or_null "$STATUS_CPU_DRIVER")"
     printf ',"cpu_epp":%s' "$(json_string_or_null "$STATUS_CPU_EPP")"
     printf ',"x3d":%s' "$(x3d_json)"
+    printf ',"battery":%s' "$(battery_status_json)"
     printf ',"ryzenadj":%s' "$(json_string_or_null "$STATUS_RYZENADJ")"
     if [[ -n "$STATUS_SERVICE_ENABLED" ]]; then
         printf ',"service":{"enabled":"%s","active":"%s"}' \
@@ -3809,6 +4120,7 @@ cmd_status() {
         printf 'Boot service:    systemctl unavailable\n'
     fi
     printf 'Reapply on:      %s\n' "$(reapply_text "$REAPPLY_ON")"
+    printf 'Battery charge:  %s\n' "$(battery_status_line)"
 
     local last_apply
     if last_apply="$(last_apply_records)"; then
@@ -4531,6 +4843,8 @@ cmd_doctor() {
     failures=$(( failures + GPU_LIMITS_FAILURES ))
     doctor_platform_rows
     warnings=$(( warnings + PLATFORM_WARNINGS ))
+    doctor_battery_row
+    warnings=$(( warnings + BATTERY_DOCTOR_WARNINGS ))
 
     if [[ -n "$systemctl_bin" && -x "$systemctl_bin" ]]; then
         doctor_line OK systemd "$systemctl_bin"
@@ -4694,6 +5008,7 @@ main() {
         delete|remove-profile) cmd_delete "$@" ;;
         status) cmd_status "$@" ;;
         doctor|check) cmd_doctor "$@" ;;
+        battery) cmd_battery "$@" ;;
         repair) cmd_repair "$@" ;;
         enable) cmd_enable "$@" ;;
         disable) cmd_disable "$@" ;;

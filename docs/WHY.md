@@ -96,12 +96,24 @@ from the kernel's cache topology in sysfs. It is there so a VM or a game can be 
 hand, as [TUNING.md](TUNING.md#11-pinning-a-vm-to-the-frequency-ccd) describes; the tool
 itself pins nothing.
 
+## Battery conservation, through the driver only
+
+Conservation mode is the firmware's own battery-care setting: it stops charging short of
+full, at a level the firmware picks. It is in scope as a battery-care setting, written
+only through the vendor driver's own attribute (the battery's `charge_types`, ideapad's
+`conservation_mode`, or LenovoLegionLinux's `battery_conservation`) and only when the owner
+asks for it with `BATTERY_CONSERVATION` in `config.conf`. Rapid charge is only ever read:
+the tool never writes it, so it refuses to turn conservation on while rapid charge is on
+rather than let the driver turn rapid charge off. There are no custom charge thresholds and
+no EC writes. Whether the firmware keeps the mode across a reboot on its own is a check in
+[the field test](FIELD-TEST.md#f14-battery-charge-mode), not a claim.
+
 ## What this will not become
 
 No fan EC writes, no GPU limit beyond the driver's own range or interface, no voltage
 or clock offsets, no Lenovo cTGP or PPAB writes, no persistence-mode changes, no VBIOS
-changes, no CPU pinning, cpusets or CPU isolation, and no resident daemon or periodic
-enforcement. Those carry different risk and
+changes, no rapid-charge writes or custom charge thresholds, no CPU pinning, cpusets or
+CPU isolation, and no resident daemon or periodic enforcement. Those carry different risk and
 support characteristics and should not hide behind a generic CPU-limit profile.
 
 A reapply after resume and after an AC adapter change now ships, but only as an explicit
