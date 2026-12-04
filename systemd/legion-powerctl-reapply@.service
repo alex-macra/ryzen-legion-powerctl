@@ -1,0 +1,43 @@
+[Unit]
+Description=Reapply the legion-powerctl boot profile after %i
+Documentation=file:///usr/share/doc/legion-powerctl/README.md
+After=legion-powerctl.service suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target
+ConditionFileIsExecutable=/usr/bin/legion-powerctl
+
+[Service]
+# One apply per start, and the unit is inactive again once it exits: an active (exited)
+# unit would ignore the next resume or AC change. The CLI applies nothing unless REAPPLY_ON in
+# /etc/legion-powerctl/config.conf names the event and legion-powerctl.service is enabled.
+Type=oneshot
+ExecStart=/usr/bin/legion-powerctl apply --event %i
+# The boot unit's 90 s apply budget plus the 30 s wait for a reapply already running.
+TimeoutStartSec=120s
+# The rest is the boot unit's [Service] section line for line; its comments say why.
+StateDirectory=legion-powerctl
+StateDirectoryMode=0755
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+ProtectSystem=full
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+SystemCallArchitectures=native
+SystemCallFilter=@system-service @raw-io
+SystemCallErrorNumber=EPERM
+UMask=0077
+DeviceAllow=char-nvidiactl rw
+DeviceAllow=char-nvidia rw
+DeviceAllow=char-nvidia-frontend rw
+
+[Install]
+WantedBy=suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target

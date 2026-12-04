@@ -13,14 +13,35 @@ Only the latest release is supported. There are no backports.
 
 ## What this project does with privilege
 
-`legion-powerctl` writes AMD SMU power and thermal limits through RyzenAdj,
-writes CPUFreq sysfs attributes, and manages one systemd unit. All of that
-requires root. There are three ways it gets there:
+`legion-powerctl` writes, as root:
+
+- AMD SMU power and thermal limits, through RyzenAdj;
+- CPUFreq sysfs attributes (minimum and maximum frequency, boost and the EPP
+  preference), and the power-profiles-daemon profile through `powerprofilesctl`;
+- the `amd_x3d_mode` attribute of the `amd_x3d_vcache` driver;
+- the battery charge mode: the battery's `charge_types`, or the vendor
+  conservation attribute (ideapad_acpi's `conservation_mode` or
+  LenovoLegionLinux's `battery_conservation`);
+- the NVIDIA GPU power limit with `nvidia-smi -pl` and the graphics clock lock
+  with `nvidia-smi -lgc`, and their restores, `-pl` back to the driver default
+  and `-rgc`, for only what it set;
+- its own files under `/etc/legion-powerctl/`, `/run/legion-powerctl/` and
+  `/var/lib/legion-powerctl/`;
+- the enablement of the boot unit `legion-powerctl.service` and of the reapply
+  template unit `legion-powerctl-reapply@.service`.
+
+There are four ways it gets there:
 
 1. **`sudo legion-powerctl ...`** - the plain CLI path.
 2. **The one-shot boot service**, which runs `legion-powerctl apply --boot` as
    root at startup.
-3. **`pkexec`**, used by `legion-powerctl-gui`, which is itself unprivileged and
+3. **The reapply unit**, `legion-powerctl-reapply@<event>.service`, which runs
+   `legion-powerctl apply --event <event>` as root. systemd starts the `resume`
+   instance after a resume once `enable --reapply-on resume` has enabled it, and
+   the udev rule `85-legion-powerctl.rules` starts the `ac` instance on every
+   plug or unplug of a Mains supply. The CLI applies nothing unless `REAPPLY_ON`
+   in `config.conf` names the event and the boot unit is enabled.
+4. **`pkexec`**, used by `legion-powerctl-gui`, which is itself unprivileged and
    never runs as root.
 
 ## The polkit surface
@@ -102,6 +123,16 @@ grant does not authorize it. The GUI confirms the reset and any discarded edits.
   a regular file owned by root and not writable by group or others, and every
   directory above it, after symlinks are resolved, is too. Unprivileged
   `doctor` and `status` run it too, so the same check protects them.
+- **`nvidia-smi` is never looked up on `PATH` either.** Whoever runs the CLI, it
+  considers only `/usr/bin/nvidia-smi` and `/usr/local/bin/nvidia-smi`, under the
+  same ownership check. Read-only commands run it only with `--query-gpu` or
+  `--query-supported-clocks`. An apply, as root and under the power-operation lock,
+  adds only `-i`, `-pl`, `-lgc` and `-rgc`, each within the range the driver reports
+  and under a timeout, and never memory clocks, offsets, persistence mode, MIG or a
+  reset. The record of what it set, `/run/legion-powerctl/gpu-limits.env`, is written
+  atomically, a symlinked or malformed record is never restored from, and its values
+  are checked and stripped of control characters on read.
+  `LEGION_POWERCTL_NVIDIA_SMI_BIN` works only in the test harness.
 - **As root, `powerprofilesctl` and `systemctl` are not looked up on `PATH`
   either.** They come from `/usr/local/sbin`, `/usr/local/bin`, `/usr/sbin`,
   `/usr/bin`, `/sbin` or `/bin`, under the same ownership check. An

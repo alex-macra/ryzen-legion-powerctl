@@ -14,7 +14,8 @@ source "$ROOT_DIR/tests/lib.sh"
 # shellcheck source=tests/fixtures/make-fake-root.sh
 source "$ROOT_DIR/tests/fixtures/make-fake-root.sh" "$TMP"
 
-CSV_HEADER='step,phase,elapsed_s,stapm_w,slow_w,fast_w,temp_c,tctl_c,tccd_c,pkg_w,bzy_mhz,busy_pct,fan_rpm,gpu_w,gpu_limit_w,gpu_temp_c,gpu_util_pct,throughput'
+CSV_HEADER='step,phase,elapsed_s,stapm_w,slow_w,fast_w,temp_c,tctl_c,tccd_c,pkg_w,bzy_mhz,busy_pct,fan_rpm,gpu_w,gpu_limit_w,gpu_temp_c,gpu_util_pct,throughput,gpu_clock_mhz'
+CSV_HEADER_V1="${CSV_HEADER%,gpu_clock_mhz}"
 cp "$STATE/last-apply.env" "$TMP/known-last-apply.env"
 cp "$PROFILES/balanced-plus.conf" "$TMP/known-balanced-plus.conf"
 cp "$ETC/config.conf" "$TMP/known-config.conf"
@@ -59,11 +60,40 @@ write_report() {
     for (( elapsed = 5; elapsed <= 600; elapsed += 5 )); do
         t="$early_temperature" p="$early_power"
         if (( elapsed > 480 )); then t="$temperature"; p="$power"; fi
-        printf 'stapm-65,load,%s,65,70,80,85,%s,65,%s,4200,99,3000,140.5,175,72,98,\n' \
+        printf 'stapm-65,load,%s,65,70,80,85,%s,65,%s,4200,99,3000,140.5,175,72,98,,2100\n' \
             "$elapsed" "$t" "$p" >> "$out"
     done
-    printf 'stapm-65,summary,600,65,70,80,85,%s,65,%s,4200,99,3000,140.5,175,72,98,\n' \
+    printf 'stapm-65,summary,600,65,70,80,85,%s,65,%s,4200,99,3000,140.5,175,72,98,,2100\n' \
         "$temperature" "$power" >> "$out"
+}
+
+# One completed step: 120 load samples at 5 s and a summary at 600 s. The clock argument
+# is ",MHz" for the current header and empty for the 0.3.0 one.
+write_gpu_step() {
+    local out="$1" step="$2" stapm="$3" tctl="$4" pkg="$5" gpu_w="$6" gpu_limit="$7" gpu_util="$8"
+    local throughput="$9" clock="${10}" elapsed
+    for (( elapsed = 5; elapsed <= 600; elapsed += 5 )); do
+        printf '%s,load,%s,%s,%s,%s,85,%s,80.0,%s,4200,99,3000,%s,%s,72,%s,%s\n' "$step" "$elapsed" \
+            "$stapm" "$(( stapm + 5 ))" "$(( stapm + 15 ))" "$tctl" "$pkg" "$gpu_w" "$gpu_limit" "$gpu_util" \
+            "$clock" >> "$out"
+    done
+    printf '%s,summary,600,%s,%s,%s,85,%s,80.0,%s,4200,99,3000,%s,%s,72,%s,%s%s\n' "$step" \
+        "$stapm" "$(( stapm + 5 ))" "$(( stapm + 15 ))" "$tctl" "$pkg" "$gpu_w" "$gpu_limit" "$gpu_util" \
+        "$throughput" "$clock" >> "$out"
+}
+
+# A two-step stapm ladder, 65/70/80 W then 85/90/100 W at 85 C, with window Tctl 70.0
+# and 76.5 C. Arguments after the file: GPU W, limit W, busy % and throughput per step.
+write_gpu_report() {
+    local out="$1" header="$2" clock=',2100'
+    [[ "$header" == "$CSV_HEADER" ]] || clock=''
+    printf '%s\n' "$header" > "$out"
+    write_gpu_step "$out" stapm-65 65 70.0 64.5 "$3" "$4" "$5" "$6" "$clock"
+    write_gpu_step "$out" stapm-85 85 76.5 84.5 "$7" "$8" "$9" "${10}" "$clock"
+}
+
+gpu_verdict_line() {
+    awk '$0 == "GPU VERDICT" { getline; sub(/^  /, ""); print; exit }' <<<"$1"
 }
 
 reset_machine
@@ -370,6 +400,15 @@ printf 'Test 27: the GPU is only ever read\n'
 assert_eq '' "$(grep -n 'nvidia-smi.*-pl\|nvidia-smi.*--power-limit\|--lock-gpu-clocks' \
     "$ROOT_DIR/tools/legion-powerbench" || true)" \
     'the harness contains a GPU write'
+assert_eq '' "$(grep -nE -- '(nvidia-smi|NVIDIA_SMI_BIN).*[[:space:]](-lgc|-rgc|--reset-gpu-clocks|-lmc|-pm|-ac)([[:space:]=]|$)' \
+    "$ROOT_DIR/tools/legion-powerbench" || true)" \
+    'the harness contains a GPU clock, persistence or application-clock write'
+assert_eq '' "$(grep -nE -- '--(reset-gpu-clocks|lock-memory-clocks|persistence-mode|applications-clocks)' \
+    "$ROOT_DIR/tools/legion-powerbench" || true)" \
+    'the harness names a long nvidia-smi write option'
+assert_eq '' "$(sed -e ':a' -e '/\\$/{N;s/\\\n//;ba}' "$ROOT_DIR/tools/legion-powerbench" |
+    grep -nE -- '(nvidia-smi|NVIDIA_SMI_BIN).*[[:space:]](-pl|--power-limit|-lgc|--lock-gpu-clocks|-rgc|--reset-gpu-clocks|-lmc|--lock-memory-clocks|-rmc|--reset-memory-clocks|-pm|--persistence-mode|-ac|--applications-clocks|-rac|--reset-applications-clocks)([[:space:]=]|$)' || true)" \
+    'an nvidia-smi call, continuation lines joined, carries a GPU write option'
 
 printf 'Test 28: losing turbostat after detection preserves sampling intervals\n'
 reset_machine
@@ -581,11 +620,15 @@ run_bench sample --duration 2 --interval 1 --no-gpu --out "$TMP/no-gpu.csv" >/de
 [[ ! -e "$TMP/nvidia-smi.log" ]] || { printf 'FAIL: --no-gpu still ran nvidia-smi\n' >&2; exit 1; }
 assert_eq ',,,' "$(awk -F, 'NR == 2 { print $14 "," $15 "," $16 "," $17 }' "$TMP/no-gpu.csv")" \
     '--no-gpu still recorded GPU telemetry'
+assert_eq '19:' "$(awk -F, 'NR == 2 { print NF ":" $19 }' "$TMP/no-gpu.csv")" \
+    '--no-gpu still recorded a GPU clock'
 run_bench sample --duration 1 --interval 1 --out "$TMP/gpu.csv" >/dev/null 2>&1
 assert_file_contains 'called' "$TMP/nvidia-smi.log" 'the counting nvidia-smi was never reached'
 short_run "$TMP/no-gpu-run.csv" --no-gpu >/dev/null 2>&1
 assert_eq ',,,' "$(awk -F, '$2 == "load" { print $14 "," $15 "," $16 "," $17; exit }' "$TMP/no-gpu-run.csv")" \
     'run --no-gpu still recorded GPU telemetry'
+assert_eq '19:' "$(awk -F, '$2 == "load" { print NF ":" $19; exit }' "$TMP/no-gpu-run.csv")" \
+    'run --no-gpu still recorded a GPU clock'
 reset_machine
 
 printf 'Test 41: an exported LEGION_POWERCTL_* variable is refused, since sudo would drop it\n'
@@ -663,6 +706,230 @@ env "${BENCH_ENV[@]}" LEGION_POWERBENCH_TESTING=0 \
 }
 env "${BENCH_ENV[@]}" LEGION_POWERBENCH_SUDO_BIN="$TMP/override/sudo" "$BENCH_CLI" doctor >/dev/null 2>&1 || true
 assert_file_contains 'sudo' "$TMP/override.log" 'TESTING no longer reaches the sudo override'
+reset_machine
+
+printf 'Test 46: sampling records the graphics clock last and drops implausible GPU readings\n'
+run_bench sample --duration 1 --interval 1 --out "$TMP/gpu-clock.csv" >/dev/null 2>&1
+assert_eq "$CSV_HEADER" "$(head -n1 "$TMP/gpu-clock.csv")" 'the CSV header lacks the graphics clock'
+assert_eq '19:140.5,175.0,72,98,,2610' \
+    "$(awk -F, 'NR == 2 { print NF ":" $14 "," $15 "," $16 "," $17 "," $18 "," $19 }' "$TMP/gpu-clock.csv")" \
+    'the graphics clock was not recorded as the 19th field'
+LEGION_BENCH_ENV=(LEGION_FAKE_GPU_W=749.67 LEGION_FAKE_GPU_UTIL=101 LEGION_FAKE_GPU_CLOCK_MHZ='[N/A]')
+run_bench sample --duration 1 --interval 1 --out "$TMP/gpu-implausible.csv" >/dev/null 2>&1
+assert_eq '19:,175.0,72,,,' \
+    "$(awk -F, 'NR == 2 { print NF ":" $14 "," $15 "," $16 "," $17 "," $18 "," $19 }' "$TMP/gpu-implausible.csv")" \
+    'an implausible GPU power, utilization or clock was stored'
+LEGION_BENCH_ENV=(LEGION_FAKE_GPU_LIMIT_W='[Not Supported]' LEGION_FAKE_GPU_TEMP_C=151 LEGION_FAKE_GPU_CLOCK_MHZ=5001)
+run_bench sample --duration 1 --interval 1 --out "$TMP/gpu-unsupported.csv" >/dev/null 2>&1
+assert_eq '19:140.5,,,98,,' \
+    "$(awk -F, 'NR == 2 { print NF ":" $14 "," $15 "," $16 "," $17 "," $18 "," $19 }' "$TMP/gpu-unsupported.csv")" \
+    'an unsupported limit or an out-of-range temperature or clock was stored'
+LEGION_BENCH_ENV=(LEGION_FAKE_GPU_LIMIT_W=400.5)
+run_bench sample --duration 1 --interval 1 --out "$TMP/gpu-limit-bound.csv" >/dev/null 2>&1
+assert_eq '19:140.5,,72,98,,2610' \
+    "$(awk -F, 'NR == 2 { print NF ":" $14 "," $15 "," $16 "," $17 "," $18 "," $19 }' "$TMP/gpu-limit-bound.csv")" \
+    'a GPU power limit over 400 W was stored'
+reset_machine
+
+printf 'Test 47: a saturated GPU with flat throughput is GPU-bound, with a GPU table\n'
+write_gpu_report "$TMP/gpu-bound.csv" "$CSV_HEADER" 140.5 175.0 98 1200.5 138.2 175.0 98 1205.3
+output="$(run_bench report "$TMP/gpu-bound.csv")"
+assert_eq 'GPU-bound: raising CPU limits from 65W/85C to 85W/85C gained 0.4% throughput (1200.5 to 1205.3) and cost 6.5 C Tctl (70.0 to 76.5 C); GPU power 140.5 to 138.2 W.' \
+    "$(gpu_verdict_line "$output")" 'a saturated GPU with flat throughput was not called GPU-bound'
+assert_contains $'\nGPU (same window)\nSTEP           GPU_W   LIMIT_W UTIL    GPU_C   GPU_MHZ\nstapm-65       140.5   175.0   98      72      2100' \
+    "$output" 'the GPU table is missing or misformatted'
+assert_contains 'stapm-85       138.2   175.0   98      72      2100' "$output" 'the second GPU table row is wrong'
+assert_contains '  stapm-65       power limited by your own cap' "$output" 'the CPU verdict changed'
+assert_contains 'section 6 the stop rules, section 7 the GPU verdict.' "$output" 'the closing pointer does not name the GPU verdict'
+awk -F, -v OFS=, '$1 == "stapm-65" && $2 == "load" && $3 == 590 { $16 = "151" }
+    $1 == "stapm-65" && $2 == "load" && $3 == 595 { $19 = "5001" } { print }' \
+    "$TMP/gpu-bound.csv" > "$TMP/gpu-out-of-bound.csv"
+assert_contains 'stapm-65       140.5   175.0   98      72      2100' "$(run_bench report "$TMP/gpu-out-of-bound.csv")" \
+    'the report averaged a GPU temperature over 150 C or a clock over 5000 MHz'
+
+printf 'Test 48: a throughput drop under a saturated GPU says lost\n'
+write_gpu_report "$TMP/gpu-lost.csv" "$CSV_HEADER" 140.5 175.0 98 1200.5 138.2 175.0 98 1190.0
+output="$(gpu_verdict_line "$(run_bench report "$TMP/gpu-lost.csv")")"
+assert_contains 'GPU-bound: raising CPU limits from 65W/85C to 85W/85C lost 0.9% throughput (1200.5 to 1190.0)' \
+    "$output" 'a throughput loss was not reported as lost'
+
+printf 'Test 49: a throughput gain at or above the stop rule is not GPU-bound\n'
+write_gpu_report "$TMP/gpu-gain.csv" "$CSV_HEADER" 140.5 175.0 98 1200.5 138.2 175.0 98 1260.5
+assert_eq 'not GPU-bound: the GPU stayed saturated, yet raising CPU limits from 65W/85C to 85W/85C gained 5.0% throughput (1200.5 to 1260.5) and cost 6.5 C Tctl (70.0 to 76.5 C).' \
+    "$(gpu_verdict_line "$(run_bench report "$TMP/gpu-gain.csv")")" 'a CPU-limited gain was called GPU-bound'
+write_gpu_report "$TMP/gpu-gain-edge.csv" "$CSV_HEADER" 140.5 175.0 98 100 138.2 175.0 98 102
+assert_eq 'not GPU-bound: the GPU stayed saturated, yet raising CPU limits from 65W/85C to 85W/85C gained 2.0% throughput (100 to 102) and cost 6.5 C Tctl (70.0 to 76.5 C).' \
+    "$(gpu_verdict_line "$(run_bench report "$TMP/gpu-gain-edge.csv")")" 'a gain exactly at the stop rule was called GPU-bound'
+
+printf 'Test 50: GPU headroom at any step is not GPU-bound\n'
+write_gpu_report "$TMP/gpu-headroom.csv" "$CSV_HEADER" 140.5 175.0 98 1200.5 90.0 175.0 60 1205.3
+assert_eq 'not GPU-bound: the GPU had headroom at stapm-85 (60% busy, 90.0 of 175.0 W).' \
+    "$(gpu_verdict_line "$(run_bench report "$TMP/gpu-headroom.csv")")" 'an unsaturated GPU was called GPU-bound'
+write_gpu_report "$TMP/gpu-pinned.csv" "$CSV_HEADER" 140.5 175.0 98 1200.5 173.0 175.0 50 1205.3
+assert_eq 'GPU-bound: raising CPU limits from 65W/85C to 85W/85C gained 0.4% throughput (1200.5 to 1205.3) and cost 6.5 C Tctl (70.0 to 76.5 C); GPU power 140.5 to 173.0 W.' \
+    "$(gpu_verdict_line "$(run_bench report "$TMP/gpu-pinned.csv")")" 'a GPU pinned at its power limit was not saturated'
+write_gpu_report "$TMP/gpu-near-busy.csv" "$CSV_HEADER" 140.5 175.0 98 1200.5 140.5 175.0 94.6 1205.3
+assert_eq 'not GPU-bound: the GPU had headroom at stapm-85 (94% busy, 140.5 of 175.0 W).' \
+    "$(gpu_verdict_line "$(run_bench report "$TMP/gpu-near-busy.csv")")" 'the headroom line rounded the busy figure up to the threshold'
+
+printf 'Test 51: without throughput a saturated GPU is GPU-bound by telemetry only\n'
+write_gpu_report "$TMP/gpu-telemetry.csv" "$CSV_HEADER" 140.5 175.0 98 '' 138.2 175.0 98 ''
+assert_eq 'GPU-bound by telemetry: the GPU stayed saturated from 65W/85C to 85W/85C; raising CPU limits cost 6.5 C Tctl (70.0 to 76.5 C) and moved GPU power from 140.5 to 138.2 W. No throughput was recorded, so the FPS or score gain is unmeasured; record it as docs/TUNING.md section 10 describes.' \
+    "$(gpu_verdict_line "$(run_bench report "$TMP/gpu-telemetry.csv")")" 'a run without throughput claimed a measured gain'
+write_gpu_report "$TMP/gpu-zero.csv" "$CSV_HEADER" 140.5 175.0 98 0 138.2 175.0 98 1205.3
+assert_exit 0 'a zero first throughput failed the report' run_bench report "$TMP/gpu-zero.csv"
+assert_contains 'GPU-bound by telemetry: the GPU stayed saturated from 65W/85C to 85W/85C;' \
+    "$(gpu_verdict_line "$(run_bench report "$TMP/gpu-zero.csv")")" 'a zero first throughput was used as a baseline'
+awk -F, 'BEGIN { OFS = "," } $1 == "stapm-85" { $8 = "63.5" } { print }' \
+    "$TMP/gpu-telemetry.csv" > "$TMP/gpu-cooler.csv"
+assert_contains 'raising CPU limits saved 6.5 C Tctl (70.0 to 63.5 C) and moved GPU power' \
+    "$(gpu_verdict_line "$(run_bench report "$TMP/gpu-cooler.csv")")" 'a lower Tctl was not reported as saved'
+
+printf 'Test 52: a moving GPU power limit is inconclusive\n'
+write_gpu_report "$TMP/gpu-moved.csv" "$CSV_HEADER" 140.5 175.0 98 1200.5 138.2 150.0 98 1205.3
+assert_eq 'inconclusive: the enforced GPU power limit moved between 150.0 W at stapm-85 and 175.0 W at stapm-65, so CPU and GPU effects cannot be separated.' \
+    "$(gpu_verdict_line "$(run_bench report "$TMP/gpu-moved.csv")")" 'a moving GPU limit produced a GPU verdict'
+
+printf 'Test 53: no GPU data, or one usable step, gives no GPU-bound verdict\n'
+write_gpu_report "$TMP/gpu-none.csv" "$CSV_HEADER" '' '' '' 1200.5 '' '' '' 1205.3
+output="$(run_bench report "$TMP/gpu-none.csv")"
+assert_eq 'no GPU telemetry in this file.' "$(gpu_verdict_line "$output")" 'blank GPU cells produced a GPU verdict'
+refute_contains 'GPU (same window)' "$output" 'a GPU table was printed without GPU telemetry'
+write_report "$TMP/gpu-one.csv" 55 64.5
+assert_eq 'inconclusive: a GPU-bound verdict needs two completed steps with full GPU telemetry; this file has 1.' \
+    "$(gpu_verdict_line "$(run_bench report "$TMP/gpu-one.csv")")" 'one step produced a GPU verdict'
+
+printf 'Test 54: a 0.3.0 CSV keeps its CPU report and gets a GPU verdict\n'
+write_gpu_report "$TMP/gpu-v1.csv" "$CSV_HEADER_V1" 140.5 175.0 98 1200.5 138.2 175.0 98 1205.3
+assert_eq '18' "$(awk -F, 'NR > 1 && NF != 18 { print NF; exit } END { if (NR > 1) print 18 }' "$TMP/gpu-v1.csv" | head -n1)" \
+    'the 0.3.0 fixture does not have 18 fields'
+output_v1="$(run_bench report "$TMP/gpu-v1.csv")"
+output="$(run_bench report "$TMP/gpu-bound.csv")"
+assert_eq "$(sed '/^GPU (same window)$/,$d' <<<"$output")" "$(sed '/^GPU (same window)$/,$d' <<<"$output_v1")" \
+    'the 0.3.0 CSV produced a different CPU report'
+assert_eq "$(gpu_verdict_line "$output")" "$(gpu_verdict_line "$output_v1")" \
+    'the 0.3.0 CSV produced a different GPU verdict'
+assert_contains 'stapm-65       140.5   175.0   98      72      -' "$output_v1" \
+    'a 0.3.0 CSV showed a graphics clock it does not have'
+awk -F, 'BEGIN { OFS = "," } $1 == "stapm-85" && $2 == "load" && $3 == 590 { $0 = $0 ",2100" } { print }' \
+    "$TMP/gpu-v1.csv" > "$TMP/gpu-v1-wide.csv"
+output="$(run_bench report "$TMP/gpu-v1-wide.csv")"
+assert_contains '  stapm-85       inconclusive' "$output" 'a 19-field row under the 0.3.0 header was accepted'
+assert_contains 'this file has 1.' "$(gpu_verdict_line "$output")" \
+    'a 19-field row under the 0.3.0 header counted for the GPU verdict'
+
+printf 'Test 55: an implausible, incomplete or malformed step is not GPU-usable\n'
+# Each case is "label|awk program" applied to the GPU-bound ladder; s is the second step.
+# shellcheck disable=SC2016
+gpu_unusable_cases=(
+    'a 749.67 W reading|$1 == s && $2 == "load" && $3 == 590 { $14 = "749.67" } { print }'
+    'a blank GPU limit|$1 == s && $2 == "load" && $3 == 590 { $15 = "" } { print }'
+    'an [N/A] utilization|$1 == s && $2 == "load" && $3 == 590 { $17 = "[N/A]" } { print }'
+    'a utilization over 100|$1 == s && $2 == "load" && $3 == 590 { $17 = "101" } { print }'
+    'a blank Tctl|$1 == s && $2 == "load" && $3 == 590 { $8 = "" } { print }'
+    'a summary with an extra field|$1 == s && $2 == "summary" { $0 = $0 ",x" } { print }'
+    'a duplicated summary|{ print } $1 == s && $2 == "summary" { print }'
+    'a timestamp that went back|$1 == s && $2 == "load" && $3 == 300 { $3 = 290 } { print }'
+    'a 50 s gap in the window|!($1 == s && $2 == "load" && $3 >= 545 && $3 <= 585)'
+    'a last sample 40 s before the summary|!($1 == s && $2 == "load" && $3 > 560)'
+    'a step stopped after 100 s|$1 == s && $2 == "load" && $3 > 100 { next } $1 == s && $2 == "summary" { $3 = 100 } { print }'
+)
+for gpu_case in "${gpu_unusable_cases[@]}"; do
+    awk -F, -v OFS=, -v s=stapm-85 "${gpu_case#*|}" "$TMP/gpu-bound.csv" > "$TMP/gpu-unusable.csv"
+    assert_eq 'inconclusive: a GPU-bound verdict needs two completed steps with full GPU telemetry; this file has 1.' \
+        "$(gpu_verdict_line "$(run_bench report "$TMP/gpu-unusable.csv")")" \
+        "${gpu_case%%|*} counted for the GPU verdict"
+done
+
+printf 'Test 56: the GPU busy threshold is validated\n'
+LEGION_BENCH_ENV=(LEGION_POWERBENCH_GPU_BUSY_PCT=101)
+output="$(run_bench report "$TMP/gpu-bound.csv" 2>&1 || true)"
+assert_contains 'ERROR: LEGION_POWERBENCH_GPU_BUSY_PCT must be at most 100.' "$output" \
+    'a busy threshold over 100 was accepted'
+assert_exit 1 'a busy threshold over 100 did not exit 1' run_bench report "$TMP/gpu-bound.csv"
+LEGION_BENCH_ENV=(LEGION_POWERBENCH_GPU_BUSY_PCT=high)
+assert_contains 'Report thresholds must be nonnegative numbers.' "$(run_bench report "$TMP/gpu-bound.csv" 2>&1 || true)" \
+    'a non-numeric busy threshold was accepted'
+LEGION_BENCH_ENV=(LEGION_POWERBENCH_GPU_BUSY_PCT=99)
+assert_eq 'not GPU-bound: the GPU had headroom at stapm-65 (98% busy, 140.5 of 175.0 W).' \
+    "$(gpu_verdict_line "$(run_bench report "$TMP/gpu-bound.csv")")" 'the busy threshold was not honoured'
+reset_machine
+
+printf 'Test 57: a restoration profile with GPU limits dry-runs without passing them on\n'
+printf 'GPU_POWER_LIMIT=150\nGPU_CLOCK_MAX=2400\n' | tee -a "$PROFILES/balanced-plus.conf" >> "$STATE/last-apply.env"
+output="$(short_run "$TMP/gpu-profile.csv" --dry-run 2>&1)" || {
+    printf 'FAIL: a restoration profile with GPU limits was not restorable\n%s\n' "$output" >&2
+    exit 1
+}
+assert_contains 'DRY-RUN:' "$output" 'the dry run printed no plan'
+refute_contains '--gpu-' "$output" 'the scratch step passes a GPU flag'
+assert_eq '' "$(<"$LOG")" 'the dry run invoked a helper'
+reset_machine
+
+printf 'Test 58: a live ladder keeps the GPU out of the scratch profile and the steps\n'
+printf 'GPU_POWER_LIMIT=150\nGPU_CLOCK_MAX=2400\n' | tee -a "$PROFILES/balanced-plus.conf" >> "$STATE/last-apply.env"
+printf -v gpu_probe 'cp %q/powerbench-*.conf %q && cp %q %q && sleep 300' \
+    "$PROFILES" "$TMP/gpu-scratch.conf" "$LOG" "$TMP/gpu-ladder.log"
+short_run "$TMP/gpu-live.csv" --workload-cmd "$gpu_probe" >/dev/null 2>&1
+assert_file_contains 'STAPM_W=65' "$TMP/gpu-scratch.conf" 'the scratch profile was not captured'
+assert_eq '' "$(grep -E '^GPU_(POWER_LIMIT|CLOCK_MAX)=.' "$TMP/gpu-scratch.conf" || true)" \
+    'the scratch profile carries a GPU limit'
+assert_file_contains 'ryzenadj --stapm-limit=65000 --slow-limit=70000 --fast-limit=80000 --tctl-temp=85' \
+    "$TMP/gpu-ladder.log" 'the command log was not captured after the ladder step applied'
+assert_eq '' "$(grep -E '^nvidia-smi .*(-pl|-lgc|-rgc)( |$)' "$TMP/gpu-ladder.log" || true)" \
+    'a ladder step wrote GPU state'
+assert_restored_once
+rm -f "$STATE/gpu-limits.env" "$FAKE_ROOT/nvidia-state"
+reset_machine
+
+printf 'Test 59: a GPU-neutral profile stays restorable with or without GPU keys in its record\n'
+output="$(short_run "$TMP/gpu-neutral.csv" --dry-run 2>&1)"
+refute_contains 'Cannot restore' "$output" 'a record without GPU keys was refused'
+printf 'GPU_POWER_LIMIT=\nGPU_CLOCK_MAX=\n' >> "$STATE/last-apply.env"
+output="$(short_run "$TMP/gpu-neutral.csv" --dry-run 2>&1)"
+refute_contains 'Cannot restore' "$output" 'a record with empty GPU keys was refused'
+reset_machine
+
+printf 'Test 60: GPU limits changed since the apply, or invalid in the record, are refused\n'
+printf 'GPU_POWER_LIMIT=150\n' >> "$PROFILES/balanced-plus.conf"
+output="$(short_run "$TMP/gpu-changed.csv" 2>&1 || true)"
+assert_contains 'Cannot restore: restoration profile changed since it was applied; apply it again first' "$output" \
+    'a profile whose GPU limit is not in its record was accepted'
+assert_fails 'a dry run accepted a profile whose GPU limit is not in its record' short_run "$TMP/gpu-changed.csv" --dry-run
+assert_eq '' "$(<"$LOG")" 'a refused GPU change still invoked a helper'
+[[ ! -e "$TMP/gpu-changed.csv" ]] || { printf 'FAIL: a refused run created output\n' >&2; exit 1; }
+reset_machine
+printf 'GPU_CLOCK_MAX=2400\n' >> "$STATE/last-apply.env"
+assert_contains 'Cannot restore: restoration profile changed since it was applied; apply it again first' \
+    "$(short_run "$TMP/gpu-changed.csv" --dry-run 2>&1 || true)" 'a record GPU clock the profile lacks was accepted'
+reset_machine
+printf 'GPU_POWER_LIMIT=15O\n' >> "$STATE/last-apply.env"
+assert_contains 'Cannot restore: invalid GPU limits' "$(short_run "$TMP/gpu-changed.csv" --dry-run 2>&1 || true)" \
+    'an invalid record GPU limit was accepted'
+assert_eq '' "$(<"$LOG")" 'an invalid GPU record still invoked a helper'
+reset_machine
+
+printf 'Test 61: an X3D_MODE changed since the apply is refused, an absent or empty one is not\n'
+printf 'X3D_MODE=cache\n' >> "$PROFILES/balanced-plus.conf"
+output="$(short_run "$TMP/x3d-changed.csv" 2>&1 || true)"
+assert_contains 'Cannot restore: restoration profile changed since it was applied; apply it again first' "$output" \
+    'a profile whose X3D_MODE is not in its record was accepted'
+assert_fails 'a dry run accepted a profile whose X3D_MODE is not in its record' short_run "$TMP/x3d-changed.csv" --dry-run
+assert_eq '' "$(<"$LOG")" 'a refused X3D_MODE change still invoked a helper'
+[[ ! -e "$TMP/x3d-changed.csv" ]] || { printf 'FAIL: a refused run created output\n' >&2; exit 1; }
+printf 'X3D_MODE=frequency\n' >> "$STATE/last-apply.env"
+assert_contains 'Cannot restore: restoration profile changed since it was applied; apply it again first' \
+    "$(short_run "$TMP/x3d-changed.csv" --dry-run 2>&1 || true)" 'an X3D_MODE edited from frequency to cache was accepted'
+reset_machine
+printf 'X3D_MODE=cache\n' | tee -a "$PROFILES/balanced-plus.conf" >> "$STATE/last-apply.env"
+output="$(short_run "$TMP/x3d-same.csv" --dry-run 2>&1)" || {
+    printf 'FAIL: a restoration profile with an unchanged X3D_MODE was not restorable\n%s\n' "$output" >&2
+    exit 1
+}
+reset_machine
+printf 'X3D_MODE=\n' >> "$STATE/last-apply.env"
+output="$(short_run "$TMP/x3d-neutral.csv" --dry-run 2>&1)"
+refute_contains 'Cannot restore' "$output" 'a record with an empty X3D_MODE was refused'
 reset_machine
 
 printf '\nAll legion-powerbench tests passed.\n'

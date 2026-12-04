@@ -27,10 +27,24 @@ body:
     validations:
       required: true
   - type: input
+    id: gpu
+    attributes:
+      label: GPU
+      placeholder: NVIDIA GeForce RTX 5080 Laptop GPU, or none
+    validations:
+      required: false
+  - type: input
     id: distribution-kernel
     attributes:
       label: Distribution and kernel
       placeholder: CachyOS; output of uname -r
+    validations:
+      required: true
+  - type: input
+    id: legion-powerctl-version
+    attributes:
+      label: legion-powerctl version
+      placeholder: output of legion-powerctl --version
     validations:
       required: true
   - type: input
@@ -75,3 +89,22 @@ body:
       description: Include temperatures, performance effect, and any instability.
     validations:
       required: true
+  - type: dropdown
+    id: outcome
+    attributes:
+      label: Outcome
+      description: Works means the limits applied and `sudo legion-powerctl status` read them back in force. Describe any caveat in Result.
+      options:
+        - Works
+        - Works with caveats
+        - Does not work
+    validations:
+      required: true
+  - type: checkboxes
+    id: listing
+    attributes:
+      label: Listing
+      description: Only the model, CPU, GPU, distribution and kernel, versions, outcome and events go into the table, with a link to this issue.
+      options:
+        - label: You may add this report to docs/TESTED-MODELS.md.
+          required: false

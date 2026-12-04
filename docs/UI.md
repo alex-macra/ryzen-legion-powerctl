@@ -58,20 +58,54 @@ The running cell is the window's readout, and the one loud thing in it. Its top 
 the apply record - the `confirmed`, `partly confirmed`, `unverified` or `limits did not take` badge and when it
 happened - and under it the running profile's name, at the size of the editor's title,
 sits beside the four limits it is running: sustained, slow PPT, fast PPT and the ceiling,
-each a large tabular figure over a small caps caption. When the readback disagreed the
+each a large tabular figure over a small caps caption. The badge reads `reverted by
+firmware` or `limits not in force` instead when a later readback found the SMU no longer
+holding the apply, with what changed in its tooltip and in the spoken line. The GUI never
+reads the SMU itself, because that needs root, so it learns of those two only from the
+record a root `status` leaves in `/run`, and only once one has run. When the readback disagreed the
 figures turn the FAIL colour, because what they show is what was asked for and not what the
 machine holds; before anything has been applied the cell says so in one quiet sentence
 instead. The figures are painted (`strip_widgets.Readout`) on a `QLabel` that keeps the
 summary - `45/50/60 W, 78 C cap` - as its text and its accessible name, so a screen reader
 hears the limits in the same words as on the profile row and the tree gains no node for the
 captions. `AT BOOT` stays a plain name on purpose: the boot profile is a pointer, and its
-limits are one glance away on its row. As the window narrows, the readout first closes the
+limits are one glance away on its row. When `config.conf` names `AC_PROFILE` or
+`BATTERY_PROFILE`, the cell's caption reads `ON AC / ON BATTERY` and its name the two
+profiles, `quiet / balanced-plus`, with `ACTIVE_PROFILE` on a side whose key is unset; its
+accessible name says both and which source the machine is on now, and `(same)` compares the
+running profile with the one that source picks. The GUI learns all of it from the `boot`
+object of `status --json` and never reads the power supply itself. As the window narrows, the readout first closes the
 gaps between its figures and the `AT BOOT` cell gives up its spare width; when the two cells
 and the actions still do not fit side by side, the boot switch and the checks badge move to a
 row of their own under them. Only after that, at the narrowest sizes, does a long running
 name give way, and when the badge and the time above it still do not fit, the boot name gives
 up the rest. A name that gives way is cut short with an ellipsis on screen while its text and
 accessible name stay whole, so a figure, the badge or the time is never the thing that is cut.
+
+The strip keeps exactly the four CPU figures with an NVIDIA GPU too; the GPU adds no tile.
+Its facts go into the readout's tooltip and the end of the running cell's spoken text instead,
+for example `GPU limit 175 W, GPU clock cap 2100 MHz`. The limit is the one the driver enforces
+now (`gpu.enforced_power_limit_w`), read only while the GPU is awake; nvidia-powerd and the
+firmware own it on a laptop, so it can move between polls without an apply. The clock cap is
+the one legion-powerctl set and read back (`gpu_set.clock_max_mhz`), not a live read: no
+known nvidia-smi query field reports an active clock lock, so the record is the only thing that
+knows one is held. A cap a profile asked for but the apply skipped never reaches that record,
+so it is never named as running. An asleep GPU is not read, and the line says `NVIDIA GPU
+asleep, not read`; an awake GPU without a number says `GPU limit unreadable`. With no NVIDIA
+GPU the tooltip is empty and the spoken text is exactly the CPU one. The GUI never runs a GPU
+tool itself: everything it shows comes from the `status --json` poll.
+
+Advanced also holds the two optional GPU limits, `GPU power limit (W)` and `GPU clock cap
+(MHz)`. Each is a field whose one choice is `Leave as is`, which keeps the GPU untouched; any
+other text is a whole number, and Advanced opens by itself for a profile that sets either one.
+A caption under them, which is also each field's accessible
+description, gives the driver range when the GPU reported one, says when the driver does not
+allow a change (apply then skips it with a warning, so that is not a problem), and says when
+the range is unknown because there is no GPU, it is asleep or it could not be read. A value
+outside a known range is a problem like any other and blocks saving and applying; the clock
+cap has no known floor here, so the CLI checks the lowest supported clock when it applies.
+Every configure the GUI sends carries both GPU values, so a GPU limit written by hand survives
+any edit, pin or Go back.
 
 The editor measures against the same record. Each bar carries the running limits as small
 ticks under its track, so the distance between a stop and its tick is exactly what an Apply
@@ -83,8 +117,8 @@ the words its row already speaks. The ticks and the card asides are painted, bec
 already speaks the running limits; the title's aside is the one text node, beside the title and
 shown only while it says something. None of it adds height: the asides sit in bands that were
 empty and the ticks in the bar's own margin. Ticks and card asides are both hidden while the
-apply record is in doubt - when the limits did not take, or took only in part, the record holds
-what was asked for rather than what the machine holds - though the title still says `running
+apply record is in doubt - when the limits did not take, took only in part, or were reverted
+by firmware since, the record holds what was asked for rather than what the machine holds - though the title still says `running
 now`, as the row does. A running ceiling above a capped thermal scale is named on its card but
 has no tick.
 
@@ -305,7 +339,6 @@ Known gaps, deliberately not addressed yet:
 
 - `desktop/legion-powerctl-symbolic.svg` uses GTK's `#bebebe` recolour sentinel,
   which Breeze does not honour, leaving it at roughly 1.8:1 on a light panel.
-- No AppStream metainfo.
 - **Every contrast number here is computed, not observed.** No automated check
   replaces one pass with Orca, and that has not been done.
 

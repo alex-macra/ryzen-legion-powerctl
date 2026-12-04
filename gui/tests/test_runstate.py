@@ -10,11 +10,22 @@ from legion_powerctl_gui import model, runstate
 FIXTURE = Path(__file__).parent / "fixtures" / "status.json"
 
 
-def status_with(last_apply, active="balanced-plus"):
+def status_with(last_apply, active="balanced-plus", live=None, gpu=None, gpu_set=None):
     document = json.loads(FIXTURE.read_text(encoding="utf-8"))
     document["last_apply"] = last_apply
     document["active_profile"] = active
+    document["live_limits"] = live
+    document["gpu"] = gpu
+    document["gpu_set"] = gpu_set
     return model.parse_status(json.dumps(document))
+
+
+FIXTURE_GPU = json.loads(FIXTURE.read_text(encoding="utf-8"))["gpu"]
+
+
+CONFIRMED = {"profile": "quiet", "result": "ok", "verified": "yes",
+             "stapm_w": "45", "slow_w": "50", "fast_w": "60", "temp_c": "78"}
+DRIFT = "STAPM wanted 45, reads 54.000; Tctl wanted 78, reads 95.000"
 
 
 class RunStateTest(unittest.TestCase):
@@ -118,6 +129,161 @@ class RunStateTest(unittest.TestCase):
         self.assertEqual(state.when(), "applied whenever")
 
 
+class LiveLimitsTest(unittest.TestCase):
+    def live(self, state, detail=None, source="live", checked_at=None, record=CONFIRMED):
+        return runstate.run_state(status_with(record, live={
+            "state": state, "source": source, "checked_at": checked_at, "detail": detail,
+        }))
+
+    def test_the_fixture_reads_its_limits_back_in_force(self):
+        state = runstate.run_state(model.parse_status(FIXTURE.read_text(encoding="utf-8")))
+        self.assertEqual(state.live, "in_force")
+        self.assertEqual(state.mark(), ("confirmed", "OK"))
+        self.assertEqual(state.mark_detail(), "")
+
+    def test_each_live_state_gives_its_mark_and_severity(self):
+        unverified = dict(CONFIRMED, verified="unknown")
+        for live, record, expected in (
+            ("reverted", CONFIRMED, ("reverted by firmware", "FAIL")),
+            ("not_in_force", unverified, ("limits not in force", "FAIL")),
+            ("in_force", unverified, ("confirmed", "OK")),
+            ("partly_read", CONFIRMED, ("confirmed", "OK")),
+            ("partly_read", unverified, ("unverified", "WARN")),
+            ("unreadable", CONFIRMED, ("confirmed", "OK")),
+            ("needs_root", dict(CONFIRMED, verified="no"), ("limits did not take", "FAIL")),
+        ):
+            with self.subTest(live=live, verified=record["verified"]):
+                self.assertEqual(self.live(live, DRIFT, record=record).mark(), expected)
+
+    def test_nothing_applied_and_a_partial_apply_outrank_the_live_state(self):
+        self.assertEqual(self.live("reverted", DRIFT, record=None).mark(), ("", "NEUTRAL"))
+        partial = dict(CONFIRMED, result="partial")
+        self.assertEqual(
+            self.live("in_force", record=partial).mark(), ("limits did not take", "FAIL")
+        )
+
+    def test_an_unknown_live_state_is_ignored(self):
+        for unknown in ("REVERTED", "bogus", "", None, 7, ["reverted"]):
+            with self.subTest(state=unknown):
+                state = self.live(unknown, DRIFT, record=dict(CONFIRMED, verified="unknown"))
+                self.assertEqual(state.live, "")
+                self.assertEqual(state.mark(), ("unverified", "WARN"))
+                self.assertEqual(state.mark_detail(), "")
+
+    def test_a_live_limits_value_that_is_not_an_object_is_dropped(self):
+        for value in ("reverted", ["reverted"], 1):
+            with self.subTest(value=value):
+                document = json.loads(FIXTURE.read_text(encoding="utf-8"))
+                document["live_limits"] = value
+                self.assertIsNone(model.parse_status(json.dumps(document)).live_limits)
+
+    def test_the_detail_says_what_drifted_and_when_a_root_check_saw_it(self):
+        self.assertEqual(self.live("reverted", DRIFT).mark_detail(), DRIFT)
+        self.assertEqual(
+            self.live("not_in_force", DRIFT, "record", "2026-08-07T10:00:00+03:00").mark_detail(),
+            f"{DRIFT} (last checked 2026-08-07T10:00:00+03:00)",
+        )
+        self.assertEqual(self.live("partly_read", "Tctl").mark_detail(), "Tctl")
+        for quiet in ("in_force", "unreadable", "needs_root"):
+            with self.subTest(state=quiet):
+                self.assertEqual(self.live(quiet, "ryzenadj not found").mark_detail(), "")
+        self.assertEqual(self.live("reverted", None).mark_detail(), "")
+
+    def test_the_spoken_running_line_carries_the_drift(self):
+        state = self.live("reverted", DRIFT, "record", "2026-08-07T10:00:00+03:00")
+        self.assertEqual(
+            state.announcement(state.mark()[0]),
+            "Running now: quiet, 45/50/60 W, 78 C cap, reverted by firmware: "
+            f"{DRIFT} (last checked 2026-08-07T10:00:00+03:00)",
+        )
+        confirmed = self.live("in_force")
+        self.assertEqual(
+            confirmed.announcement(confirmed.mark()[0]),
+            "Running now: quiet, 45/50/60 W, 78 C cap, confirmed",
+        )
+
+    def test_the_limits_are_still_the_applied_ones_while_reverted(self):
+        state = self.live("reverted", DRIFT)
+        self.assertEqual(state.limits(), [45, 50, 60, 78])
+        self.assertEqual(state.summary(), "45/50/60 W, 78 C cap")
+
+    def test_a_status_built_without_live_limits_still_works(self):
+        status = model.Status(
+            version="0.3.0", active_profile="quiet", power_profile=None, cpu_driver=None,
+            cpu_epp=None, ryzenadj=None, service_enabled=None, service_active=None,
+            last_apply=CONFIRMED,
+        )
+        self.assertIsNone(status.live_limits)
+        self.assertEqual(runstate.run_state(status).mark(), ("confirmed", "OK"))
+
+
+GPU_SET = {"power_limit_w": 120, "clock_max_mhz": 2100, "bus_id": "00000000:01:00.0",
+           "set_at": "2026-12-01T10:00:00+02:00"}
+
+
+class GpuRunStateTest(unittest.TestCase):
+
+    def test_the_fixture_gpu_is_read_and_spoken_after_the_cpu_line(self):
+        state = runstate.run_state(model.parse_status(FIXTURE.read_text(encoding="utf-8")))
+        self.assertEqual(state.gpu.state, "active")
+        self.assertEqual(state.gpu.limit_w, 175.0)
+        self.assertIsNone(state.gpu_cap_mhz)
+        self.assertEqual(
+            state.announcement(state.mark()[0]),
+            "Running now: balanced-plus, 70/75/85 W, 72 C cap, confirmed; GPU limit 175 W",
+        )
+
+    def test_the_cap_comes_from_the_set_record_not_from_the_requested_value(self):
+        requested = dict(CONFIRMED, gpu_clock_max="1500", gpu_clock_applied="unsupported")
+        skipped = runstate.run_state(status_with(requested, gpu=FIXTURE_GPU))
+        self.assertIsNone(skipped.gpu_cap_mhz, "a requested but skipped cap is not running")
+        self.assertNotIn("clock cap", skipped.announcement(skipped.mark()[0]))
+        recorded = runstate.run_state(status_with(requested, gpu=FIXTURE_GPU, gpu_set=GPU_SET))
+        self.assertEqual(recorded.gpu_cap_mhz, 2100)
+        self.assertEqual(
+            recorded.announcement(recorded.mark()[0]),
+            "Running now: quiet, 45/50/60 W, 78 C cap, confirmed; "
+            "GPU limit 175 W, GPU clock cap 2100 MHz",
+        )
+
+    def test_a_gpu_shows_even_when_nothing_was_applied_to_the_cpu(self):
+        state = runstate.run_state(status_with(None, gpu=FIXTURE_GPU, gpu_set=GPU_SET))
+        self.assertEqual(
+            state.announcement(state.mark()[0]),
+            "Running now: firmware defaults, nothing applied since this boot; "
+            "GPU limit 175 W, GPU clock cap 2100 MHz",
+        )
+
+    def test_an_asleep_gpu_is_not_read_and_a_missing_one_adds_nothing(self):
+        asleep = dict(FIXTURE_GPU, state="asleep", enforced_power_limit_w=None)
+        state = runstate.run_state(status_with(CONFIRMED, gpu=asleep, gpu_set=GPU_SET))
+        self.assertEqual(
+            state.announcement(state.mark()[0]),
+            "Running now: quiet, 45/50/60 W, 78 C cap, confirmed; NVIDIA GPU asleep, not read",
+        )
+        none = runstate.run_state(status_with(CONFIRMED, gpu_set=GPU_SET))
+        self.assertIsNone(none.gpu)
+        self.assertEqual(
+            none.announcement(none.mark()[0]), "Running now: quiet, 45/50/60 W, 78 C cap, confirmed"
+        )
+
+    def test_a_status_built_without_the_gpu_keys_still_works(self):
+        status = model.Status(
+            version="0.3.0", active_profile="quiet", power_profile=None, cpu_driver=None,
+            cpu_epp=None, ryzenadj=None, service_enabled=None, service_active=None,
+            last_apply=CONFIRMED,
+        )
+        state = runstate.run_state(status)
+        self.assertIsNone(state.gpu)
+        self.assertIsNone(state.gpu_cap_mhz)
+
+    def test_the_raise_confirmation_stays_cpu_only(self):
+        running = runstate.run_state(status_with(CONFIRMED, gpu=FIXTURE_GPU, gpu_set=GPU_SET))
+        profile = model.Profile(name="quiet", stapm_w=45, slow_w=50, fast_w=60, temp_c=78,
+                                gpu_power_limit="175", gpu_clock_max="3000")
+        self.assertEqual(runstate.raising_deltas(running, profile), [])
+
+
 class RaisingDeltasTest(unittest.TestCase):
     RUNNING = runstate.RunState(
         profile="quiet", stapm_w=45, slow_w=50, fast_w=60, temp_c=78
@@ -158,6 +324,58 @@ class RaisingDeltasTest(unittest.TestCase):
         self.assertEqual(runstate.raising_deltas(runstate.RunState(), profile), [])
 
 
+def status_with_boot(boot, active="balanced-plus"):
+    document = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    document["active_profile"] = active
+    document["boot"] = boot
+    return model.parse_status(json.dumps(document))
+
+
+def boot_doc(ac=None, battery=None, source="ac", profile="quiet"):
+    return {"power_source": source, "ac_profile": ac, "battery_profile": battery, "profile": profile}
+
+
+class PowerSourceBootCellTest(unittest.TestCase):
+    def test_power_source_neither_key_keeps_the_at_boot_cell(self):
+        cell = runstate.boot_cell(status_with_boot(boot_doc(profile="balanced-plus")), "balanced-plus")
+        self.assertEqual(cell, runstate.BootCell("AT BOOT", "balanced-plus", "", "(same)"))
+        cell = runstate.boot_cell(status_with_boot(boot_doc(profile="balanced-plus")), "quiet")
+        self.assertEqual(cell.same, "")
+        cell = runstate.boot_cell(status_with_boot(None, active=""), "")
+        self.assertEqual(cell, runstate.BootCell("AT BOOT", "-", "", ""))
+
+    def test_power_source_a_key_splits_the_cell_and_names_the_source(self):
+        status = status_with_boot(boot_doc(ac="quiet", battery="balanced-plus"))
+        cell = runstate.boot_cell(status, "quiet")
+        self.assertEqual(cell.caption, "ON AC / ON BATTERY")
+        self.assertEqual(cell.text, "quiet / balanced-plus")
+        self.assertEqual(cell.spoken, "On AC: quiet. On battery: balanced-plus. Now on AC power.")
+        self.assertEqual(cell.same, "(same)")
+
+        status = status_with_boot(boot_doc(battery="quiet", source="battery"))
+        cell = runstate.boot_cell(status, "balanced-plus")
+        self.assertEqual(
+            cell.text, "balanced-plus / quiet", "the unset side must show the active profile"
+        )
+        self.assertEqual(cell.spoken, "On AC: balanced-plus. On battery: quiet. Now on battery.")
+        self.assertEqual(cell.same, "", "the running profile is not the one the source picks")
+
+    def test_power_source_unknown_says_nothing_about_the_source(self):
+        cell = runstate.boot_cell(status_with_boot(boot_doc(ac="quiet", source="unknown")), "")
+        self.assertEqual(cell.spoken, "On AC: quiet. On battery: balanced-plus.")
+        self.assertEqual(cell.same, "")
+
+    def test_power_source_junk_values_count_as_unset(self):
+        for junk in (5, True, "", "../etc", "a b", ["quiet"], {"name": "quiet"}):
+            with self.subTest(junk=junk):
+                status = status_with_boot(boot_doc(ac=junk, battery=junk, profile=junk))
+                self.assertEqual(runstate.boot_cell(status, "balanced-plus").caption, "AT BOOT")
+        status = status_with_boot(boot_doc(ac="quiet", source=["ac"], profile=7))
+        cell = runstate.boot_cell(status, "quiet")
+        self.assertEqual(cell.spoken, "On AC: quiet. On battery: balanced-plus.")
+        self.assertEqual(cell.same, "", "a profile that is not a name matched the running one")
+
+
 class ServiceBadgeTest(unittest.TestCase):
     def test_enabled_active_is_ok(self):
         self.assertEqual(
@@ -193,6 +411,75 @@ class ServiceBadgeTest(unittest.TestCase):
             ("Boot service: unavailable", "NEUTRAL"),
         )
         self.assertEqual(runstate.service_badge("", "active")[1], "NEUTRAL")
+
+
+class ServiceOnMessageTest(unittest.TestCase):
+    UNIT = "legion-powerctl.service"
+    APPLIED = "Boot service on; the boot profile was applied."
+    PLAIN = "Boot service on."
+    DOCTOR = (
+        "OK    CPU                      AMD processor detected\n"
+        "WARN  Limits                   Tctl wanted 72, reads 95; enabling the service applies them\n"
+        "\nDoctor result: 0 failure(s), 1 warning(s).\n"
+    )
+
+    def test_only_the_confirmed_ending_says_the_profile_was_applied(self):
+        self.assertEqual(
+            runstate.service_on_message(
+                f"{self.UNIT} is enabled and the active profile was applied.\n"
+            ),
+            self.APPLIED,
+        )
+
+    def test_a_readback_that_missed_a_limit_names_what_was_not_read(self):
+        self.assertEqual(
+            runstate.service_on_message(
+                f"{self.UNIT} is enabled and reported success; not read back: Tctl.\n"
+            ),
+            "Boot service on. The service reported success; not read back: Tctl.",
+        )
+
+    def test_an_unreadable_readback_says_the_limits_could_not_be_read(self):
+        self.assertEqual(
+            runstate.service_on_message(
+                f"{self.UNIT} is enabled and reported success; the limits could not be read back.\n"
+            ),
+            "Boot service on. The service reported success; the limits could not be read back.",
+        )
+
+    def test_the_doctor_report_before_the_outcome_line_is_not_the_outcome(self):
+        self.assertEqual(
+            runstate.service_on_message(
+                f"{self.DOCTOR}{self.UNIT} is enabled and the active profile was applied.\n\n"
+            ),
+            self.APPLIED,
+        )
+        self.assertEqual(
+            runstate.service_on_message(
+                f"{self.DOCTOR}{self.UNIT} is enabled and reported success; not read back: Tctl.\n"
+            ),
+            "Boot service on. The service reported success; not read back: Tctl.",
+        )
+        self.assertEqual(runstate.service_on_message(self.DOCTOR), self.PLAIN)
+
+    def test_a_confirmation_that_is_not_the_last_line_is_not_trusted(self):
+        self.assertEqual(
+            runstate.service_on_message(
+                f"{self.UNIT} is enabled and the active profile was applied.\nsomething later\n"
+            ),
+            self.PLAIN,
+        )
+
+    def test_empty_or_unknown_output_never_says_applied(self):
+        for stdout in (
+            "", "\n", "   \n\n", "ok: enable\n",
+            f"{self.UNIT} is enabled.\n",
+            f"{self.UNIT} is enabled and the active profile was applied\n",
+            f"{self.UNIT} is enabled and the active profile was applied. Maybe.\n",
+            f"{self.UNIT} is enabled and reported success;\n",
+        ):
+            with self.subTest(stdout=stdout):
+                self.assertEqual(runstate.service_on_message(stdout), self.PLAIN)
 
 
 if __name__ == "__main__":

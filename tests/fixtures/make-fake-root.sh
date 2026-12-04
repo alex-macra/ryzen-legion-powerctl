@@ -31,11 +31,24 @@ LOG="$FAKE_ROOT/commands.log"
 RYZENADJ_STATE="$FAKE_ROOT/ryzenadj-limits"
 HWMON="$FAKE_ROOT/sys/class/hwmon"
 POWER_SUPPLY="$FAKE_ROOT/sys/class/power_supply"
+USBC_SUPPLY="$POWER_SUPPLY/ucsi-source-psy-USBC000:001"
+ACPI_PLATFORM_PROFILE="$FAKE_ROOT/sys/firmware/acpi/platform_profile"
+PLATFORM_PROFILES="$FAKE_ROOT/sys/class/platform-profile"
+PCI_DEVICES="$FAKE_ROOT/sys/bus/pci/devices"
+GPU_PCI="$PCI_DEVICES/0000:01:00.0"
+IGPU_PCI="$PCI_DEVICES/0000:06:00.0"
+DRM="$FAKE_ROOT/sys/class/drm"
+FW_ATTRS="$FAKE_ROOT/sys/class/firmware-attributes"
+PLATFORM_BUS="$FAKE_ROOT/sys/bus/platform"
+X3D_DRIVER="$PLATFORM_BUS/drivers/amd_x3d_vcache"
+X3D_ATTR="$FAKE_ROOT/sys/devices/platform/AMDI0101:00/amd_x3d_mode"
 FAKE_EXTRA_POLICIES="${LEGION_FAKE_EXTRA_POLICIES:-0}"
 FAKE_BOOST_SHAPE="${LEGION_FAKE_BOOST_SHAPE:-amd-pstate-611}"
 
 mkdir -p "$PROFILES" "$STATE" "$SYSFS/cpufreq/policy0" "$DMI" "$EFIVARS" "$MODULES" \
-    "$FAKEBIN" "$DEV" "$HWMON/hwmon0" "$HWMON/hwmon1" "$POWER_SUPPLY/BAT0"
+    "$FAKEBIN" "$DEV" "$HWMON/hwmon0" "$HWMON/hwmon1" "$POWER_SUPPLY/BAT0" "$POWER_SUPPLY/ADP0" \
+    "$USBC_SUPPLY" "${ACPI_PLATFORM_PROFILE%/*}" "$PLATFORM_PROFILES/platform-profile-0" \
+    "$PLATFORM_BUS"
 : > "$LOG"
 
 cp "$FIXTURE_REPO/profiles/balanced-plus.conf" "$PROFILES/balanced-plus.conf"
@@ -64,6 +77,17 @@ printf 'LENOVO\n' > "$DMI/sys_vendor"
 printf '83RU\n' > "$DMI/product_name"
 printf 'Legion Pro 7 16ARX10\n' > "$DMI/product_family"
 printf 'Legion Pro 7 16ARX10\n' > "$DMI/product_version"
+# Illustrative BIOS strings in the 83RU's reported form, not a recorded reading.
+printf 'SMCN19WW\n' > "$DMI/bios_version"
+printf '06/18/2025\n' > "$DMI/bios_date"
+
+# The platform profile as both the legacy firmware file and a lenovo-wmi-gamezone class
+# device, which the CLI reads and never writes.
+printf '%s\n' "${LEGION_FAKE_PLATFORM_PROFILE:-balanced}" > "$ACPI_PLATFORM_PROFILE"
+printf 'low-power balanced performance custom\n' > "${ACPI_PLATFORM_PROFILE}_choices"
+printf 'lenovo-wmi-gamezone\n' > "$PLATFORM_PROFILES/platform-profile-0/name"
+printf 'low-power balanced performance custom\n' > "$PLATFORM_PROFILES/platform-profile-0/choices"
+printf '%s\n' "${LEGION_FAKE_PLATFORM_PROFILE:-balanced}" > "$PLATFORM_PROFILES/platform-profile-0/profile"
 
 printf '1200000\n' > "$SYSFS/cpufreq/policy0/cpuinfo_min_freq"
 printf '5460000\n' > "$SYSFS/cpufreq/policy0/cpuinfo_max_freq"
@@ -104,6 +128,32 @@ ln -sfn ../cpufreq/policy0 "$SYSFS/cpu0/cpufreq"
 
 : > "$DEV_MEM"
 
+# A hybrid laptop: the AMD iGPU drives the eDP panel and the NVIDIA dGPU is awake. The
+# DRM device links are relative, as in sysfs, so readlink -f lands on the PCI directory.
+mkdir -p "$PCI_DEVICES/0000:00:00.0" "$GPU_PCI/power" "$IGPU_PCI" \
+    "$DRM/card0" "$DRM/card1" "$DRM/card1-eDP-1" "$DRM/card0-DP-1" \
+    "$DRM/card0-HDMI-A-1" "$DRM/card1-DP-2" \
+    "$MODULES/nvidia" "$MODULES/lenovo_wmi_gamezone" \
+    "$FW_ATTRS/lenovo-wmi-other/attributes/ppt_pl1_spl" \
+    "$FW_ATTRS/lenovo-wmi-other/attributes/ppt_pl2_sppt" \
+    "$FW_ATTRS/lenovo-wmi-other/attributes/ppt_pl3_fppt"
+printf '0x1022\n' > "$PCI_DEVICES/0000:00:00.0/vendor"
+printf '0x060000\n' > "$PCI_DEVICES/0000:00:00.0/class"
+printf '0x10de\n' > "$GPU_PCI/vendor"
+printf '0x030000\n' > "$GPU_PCI/class"
+printf '0\n' > "$GPU_PCI/boot_vga"
+printf 'active\n' > "$GPU_PCI/power/runtime_status"
+printf '0x1002\n' > "$IGPU_PCI/vendor"
+printf '0x030000\n' > "$IGPU_PCI/class"
+printf '1\n' > "$IGPU_PCI/boot_vga"
+ln -sfn ../../../bus/pci/devices/0000:01:00.0 "$DRM/card0/device"
+ln -sfn ../../../bus/pci/devices/0000:06:00.0 "$DRM/card1/device"
+printf 'connected\n' > "$DRM/card1-eDP-1/status"
+printf 'disconnected\n' > "$DRM/card0-DP-1/status"
+printf 'disconnected\n' > "$DRM/card0-HDMI-A-1/status"
+printf 'disconnected\n' > "$DRM/card1-DP-2/status"
+printf '580.95.05\n' > "$MODULES/nvidia/version"
+
 fake_add_policy() {
     local index="$1"
     local policy="$SYSFS/cpufreq/policy$index" spec control value
@@ -130,6 +180,75 @@ fake_add_smu_interface() {
     : > "$SMU_SYSFS_DIR/smn"
     : > "$SMU_SYSFS_DIR/pm_table_size"
     : > "$SMU_SYSFS_DIR/pm_table"
+}
+
+# The L3 map of a dual-CCD X3D part as a model, not a recorded reading: CPUs 0-31, core
+# n % 16, CCD core / 8, so each CCD holds 8 cores and their SMT siblings. split gives CCD 0
+# the larger L3; uniform gives both the same. cpu0 keeps its cpufreq link.
+fake_add_l3_topology() {
+    local shape="$1" n core ccd dir
+    local -a sizes=(98304K 32768K) lists=('0-7,16-23' '8-15,24-31')
+    case "$shape" in
+        split) ;;
+        uniform) sizes=(32768K 32768K) ;;
+        *) printf 'fake_add_l3_topology: unknown shape %s\n' "$shape" >&2; return 1 ;;
+    esac
+    for (( n = 0; n < 32; n++ )); do
+        core=$(( n % 16 )) ccd=$(( n % 16 / 8 )) dir="$SYSFS/cpu$n/cache"
+        mkdir -p "$dir/index2" "$dir/index3"
+        printf '2\n' > "$dir/index2/level"
+        printf 'Unified\n' > "$dir/index2/type"
+        printf '1024K\n' > "$dir/index2/size"
+        printf '%s,%s\n' "$core" "$(( core + 16 ))" > "$dir/index2/shared_cpu_list"
+        printf '3\n' > "$dir/index3/level"
+        printf 'Unified\n' > "$dir/index3/type"
+        printf '%s\n' "${sizes[ccd]}" > "$dir/index3/size"
+        printf '%s\n' "${lists[ccd]}" > "$dir/index3/shared_cpu_list"
+    done
+}
+
+# The amd_x3d_vcache driver bound to AMDI0101:00, its mode MODE (default frequency); the
+# driver entry is the relative device symlink sysfs has.
+fake_add_x3d_driver() {
+    mkdir -p "${X3D_ATTR%/*}" "$X3D_DRIVER"
+    printf '%s\n' "${1:-frequency}" > "$X3D_ATTR"
+    ln -sfn ../../../../devices/platform/AMDI0101:00 "$X3D_DRIVER/AMDI0101:00"
+}
+
+# ideapad_acpi bound to VPC2004:00 with conservation_mode VALUE. The files live under
+# sys/devices/platform, and the driver entry is the relative symlink sysfs has. Prints the
+# attribute path.
+fake_add_ideapad() {
+    local dev="$FAKE_ROOT/sys/devices/platform/VPC2004:00"
+    mkdir -p "$dev" "$PLATFORM_BUS/drivers/ideapad_acpi"
+    printf '%s\n' "$1" > "$dev/conservation_mode"
+    ln -sfn ../../../../devices/platform/VPC2004:00 "$PLATFORM_BUS/drivers/ideapad_acpi/VPC2004:00"
+    printf '%s' "$dev/conservation_mode"
+}
+
+# LenovoLegionLinux with battery_conservation CONS and rapidcharge RAPID (empty leaves it
+# out). device is the kernel 7.0 layout, bus/platform/devices/legion; driver is the older
+# one, linked only from bus/platform/drivers/legion/PNP0C09:00. Prints the
+# battery_conservation path.
+fake_add_legion_module() {
+    local layout="$1" cons="$2" rapid="${3:-}" name dev
+    case "$layout" in
+        device) name=legion ;;
+        driver) name=PNP0C09:00 ;;
+        *) printf 'fake_add_legion_module: unknown layout %s\n' "$layout" >&2; return 1 ;;
+    esac
+    dev="$FAKE_ROOT/sys/devices/platform/$name"
+    mkdir -p "$dev"
+    printf '%s\n' "$cons" > "$dev/battery_conservation"
+    [[ -z "$rapid" ]] || printf '%s\n' "$rapid" > "$dev/rapidcharge"
+    if [[ "$layout" == device ]]; then
+        mkdir -p "$PLATFORM_BUS/devices"
+        ln -sfn ../../../devices/platform/legion "$PLATFORM_BUS/devices/legion"
+    else
+        mkdir -p "$PLATFORM_BUS/drivers/legion"
+        ln -sfn ../../../../devices/platform/PNP0C09:00 "$PLATFORM_BUS/drivers/legion/PNP0C09:00"
+    fi
+    printf '%s' "$dev/battery_conservation"
 }
 
 FAKE_CLI="$FIXTURE_REPO/bin/legion-powerctl"
@@ -236,11 +355,27 @@ printf '%s\n' "${LEGION_FAKE_TCCD_MC:-65000}" > "$HWMON/hwmon0/temp3_input"
 printf 'Tccd2\n' > "$HWMON/hwmon0/temp4_label"
 printf '%s\n' "${LEGION_FAKE_TCCD2_MC:-63000}" > "$HWMON/hwmon0/temp4_input"
 
-printf 'legion\n' > "$HWMON/hwmon1/name"
+# LenovoLegionLinux names its hwmon legion_hwmon. fan1 stays the first fan input, the
+# one legion-powerbench samples.
+printf 'legion_hwmon\n' > "$HWMON/hwmon1/name"
 printf '%s\n' "${LEGION_FAKE_FAN_RPM:-3000}" > "$HWMON/hwmon1/fan1_input"
+printf '%s\n' "${LEGION_FAKE_FAN2_RPM:-3000}" > "$HWMON/hwmon1/fan2_input"
 
 printf 'Battery\n' > "$POWER_SUPPLY/BAT0/type"
 printf '%s\n' "${LEGION_FAKE_BATTERY_UW:-0}" > "$POWER_SUPPLY/BAT0/power_now"
+# ideapad's charge_types in its 6.19 read form: rapid charge (Fast) offered, Standard
+# selected, so conservation and rapid charge both read off.
+printf 'Fast [Standard] Long_Life\n' > "$POWER_SUPPLY/BAT0/charge_types"
+# The mains adapter the CLI reads to pick AC_PROFILE or BATTERY_PROFILE; online 1 is AC.
+printf 'Mains\n' > "$POWER_SUPPLY/ADP0/type"
+printf '%s\n' "${LEGION_FAKE_AC_ONLINE:-1}" > "$POWER_SUPPLY/ADP0/online"
+# A UCSI USB-C port, offline unless LEGION_FAKE_USBC_ONLINE says otherwise; online it
+# holds a 20 V, 5 A PD contract, 100 W.
+printf 'USB\n' > "$USBC_SUPPLY/type"
+printf '%s\n' "${LEGION_FAKE_USBC_ONLINE:-0}" > "$USBC_SUPPLY/online"
+printf 'C [PD] PD_PPS\n' > "$USBC_SUPPLY/usb_type"
+printf '20000000\n' > "$USBC_SUPPLY/voltage_now"
+printf '5000000\n' > "$USBC_SUPPLY/current_now"
 
 # turbostat is invoked as `sudo -n turbostat ... -- sleep N`, so the fixture needs a
 # sudo that runs the rest of the line rather than a real privilege escalation.
@@ -291,24 +426,206 @@ stress-ng: info: [4242] successful run completed in 2.00s
 EOF_METRICS
 EOF_FAKE
 
+# nvidia-smi answers --query-gpu and --query-supported-clocks in the real
+# csv,noheader,nounits shape: the requested fields in order, joined by ", ".
+# The defaults are illustrative values from other machines, not the Legion's.
+# A leading -i BUS is accepted and stripped. -pl, -lgc and -rgc print what the driver
+# prints and keep what they set in LEGION_FAKE_NVIDIA_STATE, so power.limit and
+# enforced.power.limit read back a stored -pl unless their own knobs are set.
 cat > "$FAKEBIN/nvidia-smi" <<'EOF_FAKE'
 #!/usr/bin/env bash
-[[ -n "${LEGION_FAKE_NO_NVIDIA:-}" ]] && exit 1
-printf '%s, %s, %s, %s\n' "${LEGION_FAKE_GPU_W:-140.5}" \
-    "${LEGION_FAKE_GPU_LIMIT_W:-175.0}" "${LEGION_FAKE_GPU_TEMP_C:-72}" \
-    "${LEGION_FAKE_GPU_UTIL:-98}"
+[[ -z "${LEGION_FAKE_NVIDIA_SMI_CALLS:-}" ]] || printf 'nvidia-smi %s\n' "$*" >> "$LEGION_FAKE_NVIDIA_SMI_CALLS"
+[[ -z "${LEGION_FAKE_NVIDIA_SMI_SLEEP:-}" ]] || sleep "$LEGION_FAKE_NVIDIA_SMI_SLEEP"
+if [[ -n "${LEGION_FAKE_NO_NVIDIA:-}" ]]; then
+    message="NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver. Make sure that the latest NVIDIA driver is installed and running."
+    printf '%s\n' "${LEGION_FAKE_NVIDIA_SMI_ERROR:-$message}"
+    exit 9
+fi
+all_args="$*"
+selected=""
+if [[ "${1:-}" == -i ]]; then
+    selected="${2:-}"
+    shift 2 || shift $#
+fi
+primary="${LEGION_FAKE_GPU_BUS_ID:-00000000:01:00.0}"
+state_file="${LEGION_FAKE_NVIDIA_STATE:-}"
+stored_pl="" stored_lgc=""
+if [[ -n "$state_file" && -r "$state_file" ]]; then
+    while IFS='=' read -r key value; do
+        case "$key" in
+            pl) stored_pl="$value" ;;
+            lgc) stored_lgc="$value" ;;
+        esac
+    done < "$state_file"
+fi
+save_state() {
+    [[ -n "$state_file" ]] || return 0
+    {
+        [[ -z "$stored_pl" ]] || printf 'pl=%s\n' "$stored_pl"
+        [[ -z "$stored_lgc" ]] || printf 'lgc=%s\n' "$stored_lgc"
+    } > "$state_file"
+}
+unsupported() {
+    printf '%s is not supported for GPU: %s.\n' "$1" "$primary"
+    printf 'Treating as warning and moving on.\nAll done.\n'
+    exit 0
+}
+query="" supported="" format=""
+for arg in "$@"; do
+    case "$arg" in
+        --query-gpu=*) query="${arg#*=}" ;;
+        --query-supported-clocks=*) supported="${arg#*=}" ;;
+        --format=*) format="${arg#*=}" ;;
+    esac
+done
+if [[ -z "$query" && -z "$supported" ]]; then
+    printf 'nvidia-smi %s\n' "$all_args" >> "${LEGION_TEST_LOG:?}"
+    case "${1:-}" in
+        -pl)
+            want="${2:-}"
+            case "${LEGION_FAKE_GPU_PL_UNSUPPORTED:-}" in
+                1) unsupported 'Changing power management limit' ;;
+                scope)
+                    printf 'Changing power management limit is not supported in current scope for GPU: %s.\n' "$primary"
+                    printf 'Treating as warning and moving on.\nAll done.\n'
+                    exit 0
+                    ;;
+            esac
+            min="${LEGION_FAKE_GPU_MIN_W:-5.00}" max="${LEGION_FAKE_GPU_MAX_W:-175.00}"
+            if ! awk -v w="$want" -v lo="$min" -v hi="$max" 'BEGIN { exit !(w ~ /^[0-9]+(\.[0-9]+)?$/ && w + 0 >= lo + 0 && w + 0 <= hi + 0) }'; then
+                printf 'Provided power limit %.2f W is not a valid power limit which should be between %s W and %s W for GPU %s\n' \
+                    "$want" "$min" "$max" "$primary"
+                printf 'Terminating early due to previous errors.\n'
+                exit 2
+            fi
+            printf 'Power limit for GPU %s was set to %.2f W from %s W.\n' "$primary" "$want" \
+                "${LEGION_FAKE_GPU_REQUESTED_W:-${stored_pl:-175.00}}"
+            printf 'All done.\n'
+            [[ -n "${LEGION_FAKE_GPU_PL_IGNORED:-}" ]] || { stored_pl="$(printf '%.2f' "$want")"; save_state; }
+            ;;
+        -lgc)
+            [[ -z "${LEGION_FAKE_GPU_LGC_UNSUPPORTED:-}" ]] || unsupported 'Setting locked GPU clocks'
+            pair="${2:-}" low="${2%%,*}" high="${2#*,}"
+            if (( low > high || high > ${LEGION_FAKE_GPU_MAX_CLOCK_MHZ:-3090} )); then
+                printf 'Specified clock combination "(gpuClkMin %s, gpuClkMax %s)" is not supported for GPU %s.\n' \
+                    "$low" "$high" "$primary"
+                printf 'Treating as warning and moving on.\nAll done.\n'
+                exit 0
+            fi
+            printf 'GPU clocks set to "(gpuClkMin %s, gpuClkMax %s)" for GPU %s\n' "$low" "$high" "$primary"
+            printf 'All done.\n'
+            stored_lgc="$pair"
+            save_state
+            ;;
+        -rgc)
+            printf 'All done.\n'
+            stored_lgc=""
+            save_state
+            ;;
+        *) printf 'All done.\n' ;;
+    esac
+    exit 0
+fi
+[[ "$format" == csv,noheader,nounits ]] || exit 2
+if [[ -n "$supported" ]]; then
+    [[ "$supported" == graphics || "$supported" == gr ]] || exit 2
+    for clock in ${LEGION_FAKE_GPU_SUPPORTED_GR:-3090 2550 1500 900 210}; do
+        printf '%s\n' "$clock"
+    done
+    exit "${LEGION_FAKE_GPU_SUPPORTED_EXIT:-0}"
+fi
+field_value() {
+    case "$1" in
+        pci.bus_id) printf '%s' "$2" ;;
+        driver_version) printf '%s' "${LEGION_FAKE_GPU_DRIVER:-580.95.05}" ;;
+        persistence_mode) printf '%s' "${LEGION_FAKE_GPU_PERSISTENCE:-Disabled}" ;;
+        power.management) printf '%s' "${LEGION_FAKE_GPU_POWER_MANAGEMENT:-Supported}" ;;
+        power.draw) printf '%s' "${LEGION_FAKE_GPU_W:-140.5}" ;;
+        power.limit) printf '%s' "${LEGION_FAKE_GPU_REQUESTED_W:-${stored_pl:-175.00}}" ;;
+        enforced.power.limit) printf '%s' "${LEGION_FAKE_GPU_LIMIT_W:-${stored_pl:-175.0}}" ;;
+        power.default_limit) printf '%s' "${LEGION_FAKE_GPU_DEFAULT_W:-80.00}" ;;
+        power.min_limit) printf '%s' "${LEGION_FAKE_GPU_MIN_W:-5.00}" ;;
+        power.max_limit) printf '%s' "${LEGION_FAKE_GPU_MAX_W:-175.00}" ;;
+        clocks.gr) printf '%s' "${LEGION_FAKE_GPU_CLOCK_MHZ:-2610}" ;;
+        clocks.max.gr) printf '%s' "${LEGION_FAKE_GPU_MAX_CLOCK_MHZ:-3090}" ;;
+        temperature.gpu) printf '%s' "${LEGION_FAKE_GPU_TEMP_C:-72}" ;;
+        utilization.gpu) printf '%s' "${LEGION_FAKE_GPU_UTIL:-98}" ;;
+        name) printf '%s' "$3" ;;
+        *) return 1 ;;
+    esac
+}
+IFS=, read -r -a fields <<<"$query"
+for field in "${fields[@]}"; do
+    field_value "$field" '' '' >/dev/null || {
+        printf 'Field "%s" is not a valid field to query.\n' "$field" >&2
+        exit 2
+    }
+done
+gpu_row() {
+    local field row="" first=1
+    for field in "${fields[@]}"; do
+        (( first == 1 )) || row+=", "
+        first=0
+        row+="$(field_value "$field" "$1" "$2")"
+    done
+    printf '%s\n' "$row"
+}
+second="${LEGION_FAKE_GPU_SECOND_BUS_ID:-}"
+if [[ -n "$second" && ( -z "$selected" || "$selected" == "$second" ) ]]; then
+    gpu_row "$second" 'NVIDIA Other GPU'
+fi
+if [[ -z "$selected" || "$selected" != "$second" ]]; then
+    gpu_row "$primary" "${LEGION_FAKE_GPU_NAME:-NVIDIA GeForce RTX 5080 Laptop GPU}"
+fi
 EOF_FAKE
 
 cat > "$FAKEBIN/systemctl" <<'EOF_FAKE'
 #!/usr/bin/env bash
+unit_state=""
+case "${2:-}" in
+    nvidia-powerd.service) unit_state="${LEGION_FAKE_NVIDIA_POWERD:-active}" ;;
+    nvidia-persistenced.service) unit_state="${LEGION_FAKE_NVIDIA_PERSISTENCED:-inactive}" ;;
+esac
+if [[ -n "$unit_state" && ( "${1:-}" == is-enabled || "${1:-}" == is-active ) ]]; then
+    if [[ "$1" == is-enabled ]]; then
+        [[ "$unit_state" != not-found ]] || { printf 'not-found\n'; exit 1; }
+        enabled=enabled
+        [[ "$2" != nvidia-powerd.service ]] || enabled="${LEGION_FAKE_NVIDIA_POWERD_ENABLED:-enabled}"
+        printf '%s\n' "$enabled"
+        [[ "$enabled" == enabled ]]
+        exit
+    fi
+    [[ "$unit_state" != not-found ]] || unit_state=inactive
+    printf '%s\n' "$unit_state"
+    [[ "$unit_state" == active ]]
+    exit
+fi
+# A reapply unit is enabled while a file of its name is in LEGION_FAKE_UNITS_DIR; enable
+# and disable create and remove it, unless LEGION_FAKE_REAPPLY_UNIT_FAILS makes them fail.
+units="${LEGION_FAKE_UNITS_DIR:-}"
 case "${1:-}" in
-    is-enabled) printf 'enabled\n' ;;
+    is-enabled)
+        if [[ "${2:-}" == *-reapply@* ]]; then
+            [[ -n "$units" && -e "$units/$2" ]] || { printf 'disabled\n'; exit 1; }
+            printf 'enabled\n'
+            exit 0
+        fi
+        printf '%s\n' "${LEGION_FAKE_SERVICE_ENABLED:-enabled}"
+        [[ "${LEGION_FAKE_SERVICE_ENABLED:-enabled}" == enabled ]]
+        ;;
     is-active)
         printf '%s\n' "${LEGION_FAKE_SERVICE_ACTIVE:-active}"
         [[ "${LEGION_FAKE_SERVICE_ACTIVE:-active}" == active ]]
         ;;
     *)
         printf 'systemctl %s\n' "$*" >> "${LEGION_TEST_LOG:?}"
+        if [[ ( "${1:-}" == enable || "${1:-}" == disable ) && "${2:-}" == *-reapply@* ]]; then
+            [[ -z "${LEGION_FAKE_REAPPLY_UNIT_FAILS:-}" ]] || exit 1
+            if [[ -n "$units" ]]; then
+                mkdir -p "$units"
+                if [[ "$1" == enable ]]; then : > "$units/$2"; else rm -f "$units/$2"; fi
+            fi
+        fi
         [[ "${1:-}" != restart || -z "${LEGION_FAKE_RESTART_FAILS:-}" ]] || exit 1
         # LEGION_FAKE_RESTART_APPLIES names the CLI the restarted unit would run.
         [[ "${1:-}" != restart || -z "${LEGION_FAKE_RESTART_APPLIES:-}" ]] \
@@ -317,6 +634,11 @@ case "${1:-}" in
 esac
 EOF_FAKE
 chmod +x "$FAKEBIN"/*
+
+UNITS="$FAKE_ROOT/systemd-units"
+UDEV_RULE="$FAKE_ROOT/usr/lib/udev/rules.d/85-legion-powerctl.rules"
+mkdir -p "${UDEV_RULE%/*}"
+cp "$FIXTURE_REPO/udev/85-legion-powerctl.rules" "$UDEV_RULE"
 
 FAKE_ENV=(
     LEGION_POWERCTL_TESTING=1
@@ -337,12 +659,26 @@ FAKE_ENV=(
     LEGION_POWERCTL_DEV_MEM_PATH="$DEV_MEM"
     LEGION_POWERCTL_LOCKDOWN_PATH="$LOCKDOWN"
     LEGION_POWERCTL_MODULES_ROOT="$MODULES"
+    LEGION_POWERCTL_PCI_ROOT="$PCI_DEVICES"
+    LEGION_POWERCTL_DRM_ROOT="$DRM"
+    LEGION_POWERCTL_FIRMWARE_ATTRS_ROOT="$FW_ATTRS"
+    LEGION_POWERCTL_POWER_SUPPLY_ROOT="$POWER_SUPPLY"
+    LEGION_POWERCTL_ACPI_PLATFORM_PROFILE="$ACPI_PLATFORM_PROFILE"
+    LEGION_POWERCTL_PLATFORM_PROFILE_ROOT="$PLATFORM_PROFILES"
+    LEGION_POWERCTL_HWMON_ROOT="$HWMON"
+    LEGION_POWERCTL_X3D_DRIVER_DIR="$X3D_DRIVER"
+    LEGION_POWERCTL_PLATFORM_BUS_ROOT="$PLATFORM_BUS"
     LEGION_POWERCTL_BOOT_ID_PATH="$FAKE_ROOT/boot_id"
     LEGION_POWERCTL_RYZENADJ_BIN="$FAKEBIN/ryzenadj"
     LEGION_POWERCTL_POWERPROFILESCTL_BIN="$FAKEBIN/powerprofilesctl"
     LEGION_POWERCTL_SYSTEMCTL_BIN="$FAKEBIN/systemctl"
+    LEGION_POWERCTL_NVIDIA_SMI_BIN="$FAKEBIN/nvidia-smi"
+    LEGION_POWERCTL_UDEV_RULE="$UDEV_RULE"
     LEGION_TEST_LOG="$LOG"
+    LEGION_FAKE_UNITS_DIR="$UNITS"
     LEGION_FAKE_RYZENADJ_STATE="$RYZENADJ_STATE"
+    LEGION_FAKE_NVIDIA_STATE="$FAKE_ROOT/nvidia-state"
+    LEGION_FAKE_NVIDIA_SMI_CALLS="$FAKE_ROOT/nvidia-smi.calls"
 )
 
 BENCH_CLI="$FIXTURE_REPO/tools/legion-powerbench"

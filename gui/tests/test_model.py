@@ -107,6 +107,16 @@ class ParseStatusTest(unittest.TestCase):
             return
         self.assertFalse(status.profiles[0].valid)
 
+    def test_power_source_boot_object_is_parsed_absent_or_ignored(self):
+        boot = {"power_source": "ac", "ac_profile": "quiet", "battery_profile": None,
+                "profile": "quiet"}
+        status = model.parse_status(json.dumps({"schema_version": 1, "boot": boot}))
+        self.assertEqual(status.boot, boot)
+        self.assertIsNone(model.parse_status('{"schema_version": 1}').boot)
+        for value in ("null", "[]", '"ac"', "3"):
+            with self.subTest(boot=value):
+                self.assertIsNone(model.parse_status(f'{{"schema_version": 1, "boot": {value}}}').boot)
+
     def test_a_machine_with_nothing_configured_yet_still_parses(self):
         status = model.parse_status(
             '{"schema_version":1,"version":"0.3.0","active_profile":"balanced-plus",'
@@ -121,13 +131,77 @@ class ParseStatusTest(unittest.TestCase):
         self.assertEqual(status.active_profile, "balanced-plus")
 
 
+GPU_BASE = {"name": "x", "valid": True, "stapm_w": 60, "slow_w": 65, "fast_w": 75, "temp_c": 82}
+
+
+class GpuProfileTest(unittest.TestCase):
+
+    def parse(self, **gpu_keys):
+        payload = json.dumps({"schema_version": 1, "profiles": [dict(GPU_BASE, **gpu_keys)]})
+        return model.parse_status(payload).profiles[0]
+
+    def test_a_new_profile_leaves_the_gpu_untouched(self):
+        draft = model.Profile(name="draft")
+        self.assertEqual((draft.gpu_power_limit, draft.gpu_clock_max), ("", ""))
+
+    def test_strings_ints_null_and_absent_keys_parse(self):
+        for keys, expected in (
+            ({"gpu_power_limit_w": "120", "gpu_clock_max_mhz": "2100"}, ("120", "2100")),
+            ({"gpu_power_limit_w": 120, "gpu_clock_max_mhz": 2100}, ("120", "2100")),
+            ({"gpu_power_limit_w": None, "gpu_clock_max_mhz": None}, ("", "")),
+            ({}, ("", "")),
+        ):
+            with self.subTest(keys=keys):
+                profile = self.parse(**keys)
+                self.assertTrue(profile.valid)
+                self.assertEqual((profile.gpu_power_limit, profile.gpu_clock_max), expected)
+
+    def test_a_bad_gpu_value_makes_the_profile_invalid(self):
+        for key in ("gpu_power_limit_w", "gpu_clock_max_mhz"):
+            for value in ("abc", 1.5, True, 0, -5, "012", " 12", [1], {"w": 1}):
+                with self.subTest(key=key, value=value):
+                    self.assertFalse(self.parse(**{key: value}).valid)
+
+    def test_the_fixture_profiles_carry_no_gpu_values(self):
+        status = model.parse_status((FIXTURES / "status.json").read_text())
+        for profile in status.profiles:
+            with self.subTest(profile=profile.name):
+                self.assertEqual((profile.gpu_power_limit, profile.gpu_clock_max), ("", ""))
+
+    def test_the_status_keeps_the_gpu_facts_and_the_set_record(self):
+        status = model.parse_status((FIXTURES / "status.json").read_text())
+        self.assertEqual(status.gpu.state, "active")
+        self.assertIsNone(status.gpu_set)
+        document = json.loads((FIXTURES / "status.json").read_text())
+        document["gpu_set"] = {"power_limit_w": 120, "clock_max_mhz": 2100}
+        self.assertEqual(model.parse_status(json.dumps(document)).gpu_set["clock_max_mhz"], 2100)
+        for missing in ("gpu", "gpu_set"):
+            del document[missing]
+        status = model.parse_status(json.dumps(document))
+        self.assertIsNone(status.gpu)
+        self.assertIsNone(status.gpu_set)
+        document["gpu_set"] = ["not", "an", "object"]
+        self.assertIsNone(model.parse_status(json.dumps(document)).gpu_set)
+
+    def test_the_configure_argv_always_carries_both_gpu_flags(self):
+        args = model.build_configure_args(
+            model.Profile(name="p", gpu_power_limit="120", gpu_clock_max="2100"),
+            apply_now=True, select=True,
+        )
+        self.assertEqual(args[args.index("--gpu-power-limit") + 1], "120")
+        self.assertEqual(args[args.index("--gpu-clock-max") + 1], "2100")
+        self.assertLess(args.index("--gpu-clock-max"), args.index("--select"))
+        args = model.build_configure_args(model.Profile(name="p"))
+        self.assertEqual(args[-4:], ["--gpu-power-limit", "", "--gpu-clock-max", ""])
+
+
 class ParseDoctorTest(unittest.TestCase):
     def test_parses_fixture(self):
         report = model.parse_doctor((FIXTURES / "doctor.txt").read_text(), 0)
         self.assertEqual(report.failures, 0)
         self.assertEqual(report.warnings, 3)
         self.assertEqual(report.exit_code, 0)
-        self.assertEqual(len(report.lines), 16)
+        self.assertEqual(len(report.lines), 33)
         smu = next(line for line in report.lines if line.label == "SMU-backend")
         self.assertEqual(smu.status, "WARN")
         self.assertIn("/dev/mem", smu.detail)

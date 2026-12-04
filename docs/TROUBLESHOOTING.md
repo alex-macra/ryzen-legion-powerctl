@@ -28,6 +28,10 @@ The key and menu differ between systemd-boot, GRUB, Limine, and rEFInd. Use the
 on-screen help or your boot loader's documentation, then boot and disable the
 service permanently with the command above.
 
+These also stop the opt-in reapply after resume and AC changes: an event applies nothing
+while `legion-powerctl.service` is disabled or masked. `sudo legion-powerctl disable`
+does the same and also clears `REAPPLY_ON`.
+
 **Then pick something safer.** Select a lower profile before re-enabling:
 
 ```bash
@@ -142,11 +146,32 @@ Some firmware actions reinitialize the SMU and overwrite userspace limits. This 
 sudo legion-powerctl apply
 ```
 
-To find out whether that has happened, run `sudo legion-powerctl doctor` and read the
-`Limits` line. It reads the limits back out of the SMU and compares them to the active
-profile, so it distinguishes "applied and still in force" from "applied, then
-overwritten". The check needs root; an unprivileged `doctor`, which is what the GUI
-runs, prints no `Limits` line at all rather than a warning it cannot act on.
+For resume and AC adapter changes, the boot profile can be reapplied once after each
+event instead, by opting in:
+
+```bash
+sudo legion-powerctl enable --reapply-on resume,ac
+```
+
+`status` then shows `Reapply on:      resume, ac`, and the apply record carries
+`TRIGGER=resume` or `TRIGGER=ac` after an event. Fn+Q and desktop power-mode changes are
+not caught. The reapply runs once, right after the event, so firmware that reverts the
+limits later still wins; the check below tells you whether it did.
+
+To find out whether that has happened, run `sudo legion-powerctl status` and read the
+`Live limits:` line. It reads the limits back out of the SMU and compares them with the
+last apply, so it tells "applied and still in force" from "applied, then overwritten":
+
+```text
+Live limits:     REVERTED by firmware: STAPM wanted 70, reads 54.000; ... (read back now). Reapply with 'sudo legion-powerctl apply'.
+```
+
+`NOT in force` is the same mismatch after an apply that was never confirmed, so nothing
+shows it took in the first place. The check needs root. An unprivileged `status` says
+`not checked` unless a root `status` has already checked this apply, in which case it
+repeats that result with the time it was taken; that is also how the GUI's badge comes
+to read `reverted by firmware`. [FIRMWARE-EVENTS.md](FIRMWARE-EVENTS.md) is the
+protocol for finding out which events revert the limits on your machine.
 
 ## The CPU still gets hotter than `TEMP_C`
 
@@ -249,6 +274,73 @@ There is no way to point legion-powerctl at another binary: the
 `LEGION_POWERCTL_RYZENADJ_BIN` override only works in the test harness (see
 [SECURITY.md](../SECURITY.md)). To make it use the packaged binary, remove the
 other one as above.
+
+## GPU rows in doctor
+
+The `GPU` rows only read. `doctor` runs `nvidia-smi --query-gpu` and
+`--query-supported-clocks`; `status` runs only the first, and only while the dGPU is
+awake.
+
+- `untested` means the driver's own fields do not rule the power limit or the clock
+  lock out, but nothing short of a write can show whether `nvidia-smi` would accept
+  one, and these checks never write. `not supported by the driver` (`not_supported` in
+  `status --json`) means the driver ruled it out: `power.management` is not
+  `Supported`, the power range is missing or empty, or there is no maximum clock.
+  A reading outside a plausible range (over 400 W or 10000 MHz) also counts as
+  missing, so it can lead to the same answer.
+- `asleep` in `status` means `power/runtime_status` of the dGPU says it is not active
+  (suspended, or in transition).
+  `status` reports what sysfs shows and does not run `nvidia-smi`, which would wake it.
+  `doctor` does run it and says when it woke the GPU.
+- The mode comes from the internal panel: the GPU whose connected `eDP` connector
+  appears under `/sys/class/drm` drives it. NVIDIA there means discrete (dGPU only),
+  AMD or Intel means hybrid. Under Advanced Optimus this can change while running.
+- `GPU-firmware` lists the names of the `lenovo-wmi-other` firmware attributes that
+  concern the GPU. It never reads their values.
+- `GPU-services` warns when `nvidia-powerd` is installed but not both active and
+  enabled, or not installed at all, because the GPU may then stay below its rated
+  power. The row ends with the fix, `sudo systemctl enable --now nvidia-powerd`,
+  preceded by `sudo systemctl unmask nvidia-powerd &&` when the unit is masked, or by
+  installing the package that ships it (`nvidia-utils` on Arch) when it is missing. Doctor only asks
+  systemd `is-enabled` and `is-active`; it never enables, starts or unmasks a unit.
+- `GPU-power-limit` warns when the enforced limit is below `power.default_limit` while
+  the requested limit is not, and this tool has no `GPU_POWER_LIMIT` in force. Something
+  outside the tool caps the GPU then, and the row names the likely cause: the platform
+  profile in force (Balanced is reported, unverified, to hold the GPU near 85 W on a
+  related Legion), or the firmware or `nvidia-powerd` when the profile is `performance`,
+  `max-power` or `custom`.
+- `GPU-outputs` lists the display connectors of each DRM card and whether each is
+  connected, with the NVIDIA card named. These are the last states the kernel cached,
+  read without waking the GPU, so `status` lists them for an asleep dGPU too. An NVIDIA
+  card with no connectors usually means `nvidia-drm` runs without `modeset=1`, or that no
+  port is wired to it.
+
+## Platform, BIOS, charger and fan rows in doctor
+
+These four rows print after `GPU-limits`. They only read, and only `BIOS`, `Charger` and
+`Fans` can warn; none of them fails.
+
+- `Platform-profile` is the ACPI platform profile the firmware runs in, read from the
+  `lenovo-wmi-gamezone` handler under `/sys/class/platform-profile`, else from
+  `/sys/firmware/acpi/platform_profile`. A profile's `POWER_PROFILE=balanced` asks
+  power-profiles-daemon for balanced, and power-profiles-daemon sets the platform profile
+  from it. It never selects `custom`, the only profile in which manual power and fan
+  settings take effect, so in any other profile the firmware's own limits for that
+  profile apply. legion-powerctl never writes the platform profile.
+- `BIOS` compares the BIOS version and date in DMI with the pair the last apply recorded
+  in `/run/legion-powerctl/last-apply.env`. A mismatch means a BIOS update since that
+  apply; BIOS updates are reported to have changed thermal limits on a related Legion
+  model, so re-apply, re-check `Limits` and the GPU rows, and re-measure
+  ([TUNING.md](TUNING.md)). The next apply records the new pair and clears the warning.
+  The record lives in `/run`, so a flash across a reboot is not tracked.
+- `Charger` warns when a USB-C supply is online, with the watts negotiated over USB
+  Power Delivery when the kernel reports them. Sustained CPU and GPU limits may not hold
+  on USB-C power; use the barrel adapter for sustained load. sysfs does not report the
+  barrel adapter's watts.
+- `Fans` lists every fan speed sensor, grouped by sensor chip, and warns when `fan1` or
+  `fan2` reads 0 rpm while the other on the same chip spins above 1000 rpm. Check that
+  fan under load before trusting a profile's temperatures. Any other fan is listed but
+  never compared: a small third fan (`fan4`) is reported to idle at 0 rpm on the 83RU.
 
 ## `Not identified as a Lenovo Legion` on a Legion
 

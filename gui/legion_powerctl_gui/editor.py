@@ -137,7 +137,7 @@ class ProfileEditor(QWidget):
         )
 
     def problems(self) -> list[str]:
-        return model.validate_profile(self.collect()) if self.editing is not None else []
+        return self.advanced.problems(self.collect()) if self.editing is not None else []
 
     def show_invalid(self, name: str) -> None:
         self.editing = None
@@ -159,6 +159,8 @@ class ProfileEditor(QWidget):
 
     def set_context(self, running: runstate.RunState, boot: str) -> None:
         self._running, self._boot = running, boot
+        self.advanced.set_gpu(running.gpu)
+        self._update_actions()
         self._show_context()
 
     def mark_saved(self, profile: model.Profile) -> None:
@@ -229,6 +231,7 @@ class ProfileEditor(QWidget):
 
     def _update_actions(self) -> None:
         problems = self.problems()
+        self.editing is None or self._set_problem_text("\n".join(f"Problem: {p}" for p in problems))
         self.apply_button.setEnabled(
             self.editing is not None and not problems and not self._busy
         )
@@ -278,6 +281,5 @@ class ProfileEditor(QWidget):
         if self._updating or self.editing is None:
             return
         self.dirty = True
-        self._set_problem_text("\n".join(f"Problem: {p}" for p in self.problems()))
         self._update_actions()
         self._show_context()

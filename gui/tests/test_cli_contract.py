@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 
+import dataclasses
 import json
 import os
 import re
@@ -9,12 +10,24 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from legion_powerctl_gui import model
+from legion_powerctl_gui import gpu, model, runstate
 
 REPO = Path(__file__).resolve().parents[2]
 CLI = REPO / "bin" / "legion-powerctl"
 MAKE_FAKE_ROOT = REPO / "tests" / "fixtures" / "make-fake-root.sh"
 FIXTURES = Path(__file__).parent / "fixtures"
+
+
+GPU_KEYS = [
+    "vendor", "pci_bus_id", "state", "detail", "runtime_status", "mode", "driver_version",
+    "name", "persistence_mode", "power_draw_w", "power_limit_w", "enforced_power_limit_w",
+    "default_power_limit_w", "min_power_limit_w", "max_power_limit_w", "graphics_clock_mhz",
+    "max_graphics_clock_mhz", "power_limit_control", "clock_lock_control",
+]
+GPU_DOCTOR_LABELS = (
+    "GPU", "GPU-services", "GPU-power-limit", "GPU-clocks", "GPU-mode", "GPU-outputs",
+    "GPU-firmware", "GPU-limits",
+)
 
 
 def make_fake_root(root):
@@ -157,7 +170,15 @@ class CliContractTest(unittest.TestCase):
             key: value
             for key, _, value in re.findall(r'^\s*(\w+)=("?)(.*?)\2$', block.group(1), re.M)
         }
-        self.assertEqual(len(cli_defaults), 10, cli_defaults)
+        self.assertEqual(len(cli_defaults), 13, cli_defaults)
+        self.assertEqual(
+            {key: value for key, value in cli_defaults.items() if key.startswith("GPU_")},
+            {"GPU_POWER_LIMIT": "", "GPU_CLOCK_MAX": ""},
+            "a new profile must leave the GPU untouched",
+        )
+        self.assertEqual(
+            cli_defaults.pop("X3D_MODE"), "", "a new profile must leave the X3D preference untouched"
+        )
         draft = model.Profile(name="draft")
         self.assertEqual(
             {
@@ -170,6 +191,8 @@ class CliContractTest(unittest.TestCase):
                 "MAX_FREQ_MHZ": draft.max_freq_mhz,
                 "BOOST": draft.boost,
                 "EPP": draft.epp,
+                "GPU_POWER_LIMIT": draft.gpu_power_limit,
+                "GPU_CLOCK_MAX": draft.gpu_clock_max,
             },
             {key: value for key, value in cli_defaults.items() if key != "PROFILE_DESCRIPTION"},
         )
@@ -216,6 +239,76 @@ class CliContractTest(unittest.TestCase):
             status.active_profile, "balanced-plus",
             "configure without --select changed which profile boots",
         )
+
+    def test_the_gpu_values_the_gui_sends_round_trip_and_empty_clears_them(self):
+        profile = model.Profile(
+            name="gpu-gui", stapm_w=48, slow_w=52, fast_w=61, temp_c=79,
+            gpu_power_limit="120", gpu_clock_max="2100",
+        )
+        proc = self.run_cli(*model.build_configure_args(profile))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        status = model.parse_status(self.run_cli("status", "--json").stdout)
+        self.assertEqual(next(p for p in status.profiles if p.name == "gpu-gui"), profile)
+        written = (self.profiles / "gpu-gui.conf").read_text().splitlines()
+        self.assertIn("GPU_POWER_LIMIT=120", written)
+        self.assertIn("GPU_CLOCK_MAX=2100", written)
+
+        cleared = dataclasses.replace(profile, gpu_power_limit="", gpu_clock_max="")
+        proc = self.run_cli(*model.build_configure_args(cleared))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        status = model.parse_status(self.run_cli("status", "--json").stdout)
+        self.assertEqual(next(p for p in status.profiles if p.name == "gpu-gui"), cleared)
+        written = (self.profiles / "gpu-gui.conf").read_text()
+        self.assertNotRegex(written, r"(?m)^GPU_POWER_LIMIT=.")
+        self.assertNotRegex(written, r"(?m)^GPU_CLOCK_MAX=.")
+
+    def test_the_real_gpu_numbers_reach_the_gui_as_the_fake_driver_reports_them(self):
+        proc = self.run_cli("status", "--json", extra_env={
+            "LEGION_FAKE_GPU_LIMIT_W": "87.5", "LEGION_FAKE_GPU_DEFAULT_W": "60.00",
+            "LEGION_FAKE_GPU_MIN_W": "10.00", "LEGION_FAKE_GPU_MAX_W": "150.00",
+            "LEGION_FAKE_GPU_MAX_CLOCK_MHZ": "2850",
+        })
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        facts = model.parse_status(proc.stdout).gpu
+        self.assertEqual(facts.state, "active")
+        self.assertEqual(
+            (facts.limit_w, facts.default_w, facts.min_w, facts.max_w, facts.max_clock_mhz),
+            (87.5, 60.0, 10.0, 150.0, 2850.0),
+        )
+        self.assertEqual(gpu.fragment(facts, None), "GPU limit 87.5 W")
+
+        proc = self.run_cli("status", "--json", extra_env={
+            "LEGION_FAKE_GPU_POWER_MANAGEMENT": "[Not Supported]",
+            "LEGION_FAKE_GPU_MAX_CLOCK_MHZ": "[N/A]",
+        })
+        facts = model.parse_status(proc.stdout).gpu
+        self.assertIs(facts.power_settable, False)
+        self.assertIsNone(facts.max_clock_mhz)
+
+    def test_an_applied_cap_reaches_the_spoken_strip_from_the_set_record(self):
+        proc = self.run_cli(*model.build_configure_args(
+            model.Profile(name="capped", gpu_power_limit="120", gpu_clock_max="2100"),
+            apply_now=True,
+        ))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        state = runstate.run_state(model.parse_status(self.run_cli("status", "--json").stdout))
+        self.assertEqual(state.gpu_cap_mhz, 2100.0)
+        self.assertEqual(state.gpu.power_settable, True)
+        self.assertEqual(
+            gpu.fragment(state.gpu, state.gpu_cap_mhz), "GPU limit 120 W, GPU clock cap 2100 MHz"
+        )
+
+    def test_an_asleep_gpu_is_not_woken_by_the_status_poll(self):
+        pci = Path(self.env["LEGION_POWERCTL_PCI_ROOT"]) / "0000:01:00.0" / "power"
+        (pci / "runtime_status").write_text("suspended")
+        calls = Path(self.env["LEGION_FAKE_NVIDIA_SMI_CALLS"])
+        calls.write_text("")
+        proc = self.run_cli("status", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(calls.read_text(), "", "status --json ran nvidia-smi on an asleep GPU")
+        status = model.parse_status(proc.stdout)
+        self.assertEqual(status.gpu.state, "asleep")
+        self.assertEqual(gpu.fragment(status.gpu, None), "NVIDIA GPU asleep, not read")
 
     def test_the_select_and_delete_argv_the_gui_builds_are_accepted_by_the_cli(self):
         self.assertEqual(self.run_cli(*model.build_select_args("quiet")).returncode, 0)
@@ -278,11 +371,211 @@ class CliContractTest(unittest.TestCase):
         status = model.parse_status(self.run_cli("status", "--json").stdout)
         self.assertEqual(next(p for p in status.profiles if p.name == "fresh").description, "")
 
+    def test_a_firmware_revert_reaches_the_gui_as_a_failed_badge(self):
+        state_file = self.env["LEGION_FAKE_RYZENADJ_STATE"]
+        Path(state_file).write_text("stapm=54000\nslow=65000\nfast=65000\ntctl=95\n")
+        proc = self.run_cli("status", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stderr, "")
+        status = model.parse_status(proc.stdout)
+        self.assertEqual(status.live_limits["state"], "reverted")
+        self.assertEqual(status.live_limits["source"], "live")
+        state = runstate.run_state(status)
+        self.assertEqual(state.mark(), ("reverted by firmware", "FAIL"))
+        detail = state.mark_detail()
+        self.assertTrue(detail.startswith("STAPM wanted 70, reads 54"), detail)
+
+        proc = self.run_cli("status", "--json", extra_env={"LEGION_FAKE_RYZENADJ_NO_INFO": "1"})
+        status = model.parse_status(proc.stdout)
+        self.assertEqual(status.live_limits["source"], "record")
+        state = runstate.run_state(status)
+        self.assertEqual(state.mark(), ("reverted by firmware", "FAIL"))
+        self.assertIn("(last checked ", state.mark_detail())
+
+    def test_the_live_states_the_cli_can_report_are_the_ones_the_gui_reads(self):
+        text = CLI.read_text()
+        block = re.search(r"^collect_live_limits\(\) \{\n(.*?)^\}", text, re.M | re.S)
+        self.assertIsNotNone(block, "collect_live_limits is no longer a plain block")
+        assigned = set(re.findall(r"\bLIVE_STATE=([a-z_]+)", block.group(1)))
+        recorded = re.search(r"^readonly -a LIVE_RECORD_STATES=\((.*)\)$", text, re.M)
+        self.assertIsNotNone(recorded, "LIVE_RECORD_STATES is no longer a one-line array")
+        self.assertEqual(assigned | set(recorded.group(1).split()), set(runstate.LIVE_STATES))
+        self.assertLessEqual(set(recorded.group(1).split()), assigned)
+
+    def test_power_source_boot_object_reports_the_ac_profile(self):
+        config = Path(self.env["LEGION_POWERCTL_CONFIG_FILE"])
+        config.write_text("ACTIVE_PROFILE=balanced-plus\nAC_PROFILE=quiet\n")
+        proc = self.run_cli("status", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        real = json.loads(proc.stdout)
+        self.assertEqual(real["schema_version"], 1)
+        self.assertEqual(real["boot"]["ac_profile"], "quiet")
+        self.assertEqual(real["boot"]["power_source"], "ac")
+        self.assertEqual(real["boot"]["profile"], "quiet")
+        self.assertIsNone(real["boot"]["battery_profile"])
+        status = model.parse_status(proc.stdout)
+        cell = runstate.boot_cell(status, "quiet")
+        self.assertEqual((cell.caption, cell.text, cell.same),
+                         ("ON AC / ON BATTERY", "quiet / balanced-plus", "(same)"))
+
+    def test_the_gpu_object_has_the_documented_keys_in_order(self):
+        proc = self.run_cli("status", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        real = json.loads(proc.stdout)
+        keys = list(real)
+        self.assertEqual(keys.index("gpu") + 1, keys.index("gpu_set"), "gpu must precede gpu_set")
+        self.assertEqual(
+            keys.index("gpu_set") + 1, keys.index("profiles"), "gpu_set must precede profiles"
+        )
+        self.assertEqual(list(real["gpu"]), GPU_KEYS)
+        self.assertEqual(real["gpu"]["state"], "active")
+        self.assertEqual(model.parse_status(proc.stdout).active_profile, "balanced-plus")
+
+    def test_the_platform_object_has_the_documented_keys_in_order(self):
+        proc = self.run_cli("status", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        real = json.loads(proc.stdout)
+        self.assertEqual(list(real)[-1], "platform", "platform must be the last key")
+        self.assertEqual(
+            list(real["platform"]),
+            ["profile", "choices", "bios_version", "bios_date", "charger", "dgpu_outputs"],
+        )
+        self.assertEqual(list(real["platform"]["charger"]), ["source", "watts"])
+        self.assertEqual(model.parse_status(proc.stdout).active_profile, "balanced-plus")
+
+    def test_a_gui_save_keeps_the_gpu_keys_it_does_not_edit(self):
+        (self.profiles / "gpu.conf").write_text(
+            "STAPM_W=50\nSLOW_W=55\nFAST_W=60\nTEMP_C=80\n"
+            "GPU_POWER_LIMIT=120\nGPU_CLOCK_MAX=1900\n"
+        )
+        status = model.parse_status(self.run_cli("status", "--json").stdout)
+        profile = next(p for p in status.profiles if p.name == "gpu")
+        self.assertTrue(profile.valid)
+        proc = self.run_cli(*model.build_configure_args(dataclasses.replace(profile, stapm_w=45)))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        lines = (self.profiles / "gpu.conf").read_text().splitlines()
+        self.assertIn("STAPM_W=45", lines)
+        self.assertIn("GPU_POWER_LIMIT=120", lines)
+        self.assertIn("GPU_CLOCK_MAX=1900", lines)
+
+    def test_a_gui_save_keeps_the_x3d_mode_it_does_not_edit(self):
+        (self.profiles / "x3d.conf").write_text(
+            "STAPM_W=50\nSLOW_W=55\nFAST_W=60\nTEMP_C=80\nX3D_MODE=cache\n"
+        )
+        status = model.parse_status(self.run_cli("status", "--json").stdout)
+        profile = next(p for p in status.profiles if p.name == "x3d")
+        self.assertTrue(profile.valid)
+        proc = self.run_cli(*model.build_configure_args(dataclasses.replace(profile, stapm_w=45)))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        lines = (self.profiles / "x3d.conf").read_text().splitlines()
+        self.assertIn("STAPM_W=45", lines)
+        self.assertIn("X3D_MODE=cache", lines)
+
+    def test_the_x3d_object_follows_cpu_epp_and_each_profile_carries_its_mode(self):
+        (self.profiles / "x3d.conf").write_text(
+            "STAPM_W=50\nSLOW_W=55\nFAST_W=60\nTEMP_C=80\nX3D_MODE=cache\n"
+        )
+        proc = self.run_cli("status", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        real = json.loads(proc.stdout)
+        keys = list(real)
+        self.assertEqual(keys.index("cpu_epp") + 1, keys.index("x3d"), "x3d must follow cpu_epp")
+        self.assertEqual(
+            list(real["x3d"]),
+            ["layout", "cache_cpus", "frequency_cpus", "l3_groups", "mode", "mode_detail", "mode_set"],
+        )
+        profiles = {p["name"]: p for p in real["profiles"]}
+        for name in ("balanced-plus", "quiet"):
+            self.assertIn("x3d_mode", profiles[name], name)
+            self.assertIsNone(profiles[name]["x3d_mode"], name)
+        self.assertEqual(profiles["x3d"]["x3d_mode"], "cache")
+        self.assertEqual(list(profiles["x3d"])[-2:], ["gpu_clock_max_mhz", "x3d_mode"])
+        self.assertEqual(model.parse_status(proc.stdout).active_profile, "balanced-plus")
+
+    def test_the_battery_object_follows_x3d_and_the_gui_still_parses_the_document(self):
+        proc = self.run_cli("status", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        real = json.loads(proc.stdout)
+        expected = {
+            "control": "charge_types",
+            "conservation": "off",
+            "rapid_charge": "off",
+            "configured": None,
+        }
+        self.assertEqual(real["battery"], expected)
+        self.assertEqual(list(real["battery"]), list(expected))
+        keys = list(real)
+        self.assertEqual(keys.index("x3d") + 1, keys.index("battery"), "battery must follow x3d")
+        self.assertEqual(model.parse_status(proc.stdout).active_profile, "balanced-plus")
+
+    def test_status_carries_the_gpu_keys_of_each_profile_and_the_limits_set(self):
+        proc = self.run_cli(
+            "configure", "gpu", "--stapm", "50", "--slow", "55", "--fast", "60", "--temp", "80",
+            "--gpu-power-limit", "150", "--gpu-clock-max", "1800",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        real = json.loads(self.run_cli("status", "--json").stdout)
+        self.assertIn("gpu_set", real)
+        self.assertIsNone(real["gpu_set"])
+        profiles = {p["name"]: p for p in real["profiles"]}
+        for name in ("balanced-plus", "quiet"):
+            self.assertIsNone(profiles[name]["gpu_power_limit_w"], name)
+            self.assertIsNone(profiles[name]["gpu_clock_max_mhz"], name)
+        self.assertEqual(profiles["gpu"]["gpu_power_limit_w"], 150)
+        self.assertEqual(profiles["gpu"]["gpu_clock_max_mhz"], 1800)
+
+        proc = self.run_cli("apply", "gpu")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        real = json.loads(self.run_cli("status", "--json").stdout)
+        self.assertEqual(real["gpu_set"]["power_limit_w"], 150)
+        self.assertEqual(real["gpu_set"]["clock_max_mhz"], 1800)
+        self.assertEqual(real["last_apply"]["gpu_power_applied"], "yes")
+        self.assertEqual(real["last_apply"]["gpu_clock_applied"], "accepted")
+        self.assertEqual(model.parse_status(json.dumps(real)).last_apply["profile"], "gpu")
+
+    def test_the_default_root_doctor_prints_every_gpu_row(self):
+        report = model.parse_doctor(self.run_cli("doctor").stdout, 0)
+        rows = {line.label: line.status for line in report.lines}
+        for label in GPU_DOCTOR_LABELS:
+            self.assertEqual(rows.get(label), "OK", f"{label} is missing or not OK")
+
     def test_an_apply_records_whether_it_could_verify_the_limits(self):
         self.assertEqual(self.run_cli("apply", "quiet").returncode, 0)
         status = model.parse_status(self.run_cli("status", "--json").stdout)
         self.assertIn("verified", status.last_apply)
         self.assertIn(status.last_apply["verified"], ("yes", "no", "partial", "unknown"))
+
+
+class EnableOutcomeContractTest(unittest.TestCase):
+    def outcomes(self):
+        block = re.search(r"^cmd_enable\(\) \{\n(.*?)^\}", CLI.read_text(), re.M | re.S)
+        self.assertIsNotNone(block, "cmd_enable is no longer a plain block")
+        lines = re.findall(r'success "(\$SERVICE_NAME is enabled[^"]*)"', block.group(1))
+        return [
+            line.replace("$SERVICE_NAME", "legion-powerctl.service").replace("$drift_detail", "Tctl")
+            for line in lines
+        ]
+
+    def test_enable_ends_on_one_of_three_lines_and_only_the_first_confirms_the_apply(self):
+        outcomes = self.outcomes()
+        self.assertEqual(
+            len(outcomes), 3,
+            f"cmd_enable no longer has three success endings; the GUI reads them: {outcomes}",
+        )
+        for outcome in outcomes:
+            self.assertNotIn("$", outcome, "an ending expands a variable this test does not fill in")
+        confirmed, *unconfirmed = outcomes
+        self.assertEqual(
+            runstate.service_on_message(f"{confirmed}\n"),
+            "Boot service on; the boot profile was applied.",
+        )
+        for outcome in unconfirmed:
+            with self.subTest(outcome=outcome):
+                tail = outcome.partition("reported success; ")[2]
+                self.assertTrue(tail, "the ending no longer says what was not read back")
+                message = runstate.service_on_message(f"{outcome}\n")
+                self.assertEqual(message, f"Boot service on. The service reported success; {tail}")
+                self.assertNotIn("applied", message)
 
 
 class DesktopEntryContractTest(unittest.TestCase):

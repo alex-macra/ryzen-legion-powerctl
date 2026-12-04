@@ -55,6 +55,28 @@ hand:
 ./install.sh --install-ryzenadj --migrate-legacy --no-enable
 ```
 
+### Fedora (RPM, unpublished)
+
+`packaging/rpm/legion-powerctl.spec` builds a Fedora package from the `make dist`
+tarball. It is not published anywhere and has not been installed on Fedora hardware, so
+treat it as experimental. To build and install it locally from a committed checkout:
+
+```bash
+sudo dnf install rpm-build make systemd-rpm-macros desktop-file-utils appstream
+top="$(mktemp -d)"; mkdir -p "$top/SOURCES"
+make dist DISTDIR="$top/SOURCES"
+rpmbuild -ba --define "_topdir $top" packaging/rpm/legion-powerctl.spec
+sudo dnf install "$top"/RPMS/noarch/legion-powerctl-*.rpm
+```
+
+Fedora has no `ryzenadj` package, so the RPM does not depend on one. Build
+[RyzenAdj](https://github.com/FlyGoat/RyzenAdj) from source and install it as root into
+`/usr/local/bin`, where the CLI looks for it. Fedora kernels enable lockdown when Secure
+Boot is on, which blocks RyzenAdj's `/dev/mem` fallback; see
+[Requirements in detail](#requirements-in-detail). The package enables nothing and a fresh
+install boots `balanced`: run `legion-powerctl doctor`, test a profile with `--dry-run` and
+then once, and only after that `sudo legion-powerctl enable`.
+
 ## Requirements in detail
 
 `make` is needed to install or uninstall, because `./install.sh` and `./uninstall.sh`
@@ -120,8 +142,26 @@ command completed and no process remains. To verify it after a reboot, see
 [Confirm boot persistence](TROUBLESHOOTING.md#confirm-boot-persistence).
 
 Firmware profile changes, Fn+Q mode changes, AC transitions and suspend or resume can
-overwrite SMU settings on some laptops. This project deliberately does not add a timer.
-Reapply with `sudo legion-powerctl apply` when required.
+overwrite SMU settings on some laptops; [FIRMWARE-EVENTS.md](FIRMWARE-EVENTS.md) is the
+protocol for finding out which ones do on yours. This project deliberately does not add a
+timer. Reapply with `sudo legion-powerctl apply` when required, or opt in to a reapply
+after the two events that can be caught:
+
+```bash
+sudo legion-powerctl enable --reapply-on resume,ac   # or resume, or ac
+sudo legion-powerctl enable --reapply-on none        # back to boot only
+```
+
+The package always installs `legion-powerctl-reapply@.service` and the udev rule
+`/usr/lib/udev/rules.d/85-legion-powerctl.rules`, but both stay inert until that command
+sets `REAPPLY_ON=` in `/etc/legion-powerctl/config.conf`. A resume then starts the unit's
+`resume` instance, and plugging or unplugging the mains adapter starts its `ac` instance;
+each runs `legion-powerctl apply --event resume` or `--event ac` once, which applies the
+boot profile exactly as the boot service does and records `TRIGGER=` in the apply record.
+Nothing is applied while `REAPPLY_ON` does not name the event or while
+`legion-powerctl.service` is not enabled, so `sudo legion-powerctl disable`, which also
+clears `REAPPLY_ON`, turns both off. There is no delay or retry: firmware that reverts the
+limits after the event can still win, and `sudo legion-powerctl status` shows whether it did.
 
 Existing `/etc/legion-powerctl` profiles are always preserved: by pacman's `backup=`
 handling in the package flow, and by the installer itself in the script flow. The boot

@@ -1,0 +1,5 @@
+# legion-powerctl: on a mains adapter plug or unplug, start the reapply unit for ac.
+# This applies nothing unless REAPPLY_ON in /etc/legion-powerctl/config.conf names ac
+# and legion-powerctl.service is enabled; 'sudo legion-powerctl enable --reapply-on ac'
+# turns it on. Only the Mains supply is matched, never a USB or the internal cell.
+SUBSYSTEM=="power_supply", ACTION=="change", ATTR{type}=="Mains", RUN+="/usr/bin/systemctl --no-block start legion-powerctl-reapply@ac.service"

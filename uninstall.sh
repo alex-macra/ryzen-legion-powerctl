@@ -30,6 +30,7 @@ command -v make >/dev/null 2>&1 || { echo "ERROR: make is required; the file lis
 [[ -f "$ROOT_DIR/Makefile" ]] || { echo "ERROR: Makefile is missing from this checkout." >&2; exit 1; }
 
 "${SUDO[@]}" systemctl disable --now legion-powerctl.service 2>/dev/null || true
+"${SUDO[@]}" systemctl disable legion-powerctl-reapply@resume.service 2>/dev/null || true
 "${SUDO[@]}" make -C "$ROOT_DIR" uninstall-files PREFIX=/usr
 "${SUDO[@]}" rm -f /etc/modules-load.d/legion-powerctl.conf
 if (( PURGE == 1 )); then

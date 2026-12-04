@@ -556,6 +556,10 @@ script_install() {
     "${SUDO[@]}" systemd-analyze verify /usr/lib/systemd/system/legion-powerctl.service
     "${SUDO[@]}" systemctl daemon-reload
     "${SUDO[@]}" systemctl reset-failed legion-powerctl.service 2>/dev/null || true
+    if command -v udevadm >/dev/null 2>&1; then
+        "${SUDO[@]}" udevadm control --reload 2>/dev/null || \
+            warn "Could not reload the udev rules; the AC reapply rule takes effect after a reboot."
+    fi
 
     refresh_desktop_caches
     ensure_gui_runtime

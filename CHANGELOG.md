@@ -7,6 +7,13 @@ project uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- An apply runs `nvidia-smi` only from a root-owned `/usr/bin` or `/usr/local/bin`,
+  never from `PATH` or an environment variable as root, under the power-operation lock
+  and a timeout, and only with `-i`, `-pl`, `-lgc` and `-rgc` besides the two queries.
+  The GPU limits record is written atomically, and a symlinked or malformed one is never
+  restored from. A GPU key that cannot be recorded there is not written to the driver: it
+  is skipped with a warning naming the record path, while the CPU limits and the other key
+  still apply.
 - `ryzenadj` is no longer looked up on `PATH`. Only `/usr/local/bin/ryzenadj` and
   `/usr/bin/ryzenadj` are considered, and only when root owns them and neither group nor
   others can write them, so an unprivileged `doctor` or the GUI's status poll can no
@@ -82,6 +89,10 @@ project uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
   back equal to the boot profile. When they cannot be read back it says the service
   reported success and names what was not read; when the service is not active after
   the restart, it fails and names the service state.
+- The GUI's boot switch no longer says "the boot profile was applied" after every
+  successful `enable`. It says so only when the CLI confirmed the limits; otherwise it
+  says the service reported success and what was not read back, or only that the boot
+  service is on.
 - `status` no longer calls a missing runtime record "normal immediately after reboot"
   when the boot service failed: it says no apply is recorded for this boot and names the
   `journalctl` command that shows why.
@@ -284,9 +295,159 @@ project uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 - Validate trial arguments before changing limits, preserve existing CSV files, and
   make dry runs leave no profiles or CSV files behind.
 - Fix the three Python lint errors in the profile-derived desktop test.
+- `make verify-versions` also compares the version of `legion-powerbench`, which
+  carries its own version string and is installed beside the CLI, so the harness can no
+  longer fall behind a version bump without failing the gate.
+- The man page no longer loses the line that names five of the seven polkit actions and
+  says each is pinned with `exec.argv1`: it began with `.select,`, which troff read as
+  an unknown macro and dropped. A new MEASUREMENT HARNESS section describes the
+  installed `legion-powerbench`, and a test fails on any line that starts with a dot or
+  an apostrophe and is neither a comment nor one of the man macros the test lists.
 
 ### Added
 
+- `battery conservation on|off|unset` turns the battery's conservation mode on or off
+  through the vendor driver's own attribute (`charge_types`, ideapad `conservation_mode`
+  or LenovoLegionLinux `battery_conservation`) and keeps it as `BATTERY_CONSERVATION` in
+  `config.conf`, which every apply without a profile then holds; `unset` leaves the
+  firmware's setting alone. Rapid charge is read, never written, so `on` is refused while
+  it reads on; where rapid charge is not exposed or cannot be read, `on` warns that the
+  driver turns it off if the firmware had it on, and goes ahead. `battery status`, a `status` line, a `battery` object in `status --json` and
+  a `Charge-mode` doctor row show the mode read only. FIELD-TEST F14 lists the hardware
+  assumptions to confirm.
+- A profile can set `X3D_MODE=cache` or `frequency` (`configure --x3d-mode`, empty for
+  untouched), the scheduling preference the `amd_x3d_vcache` driver offers on dual-CCD
+  X3D CPUs. It applies right after EPP under the power-operation lock, is recorded in
+  `/run/legion-powerctl/x3d-mode.env` before the write, and a later profile without the
+  key restores it only while the driver still reads what the tool set. A missing or
+  unusable control, an unrecordable mode or a write that does not take is a warning that
+  skips the key; no X3D outcome changes the apply result or exit status. The last-apply
+  record gains `X3D_MODE_APPLIED`, repair restores a recorded mode, and the shipped
+  profiles leave the key empty.
+- `doctor` gains a `CCD-map` row and an `X3D-mode` row, and `status` an `X3D:` line and
+  an `x3d` object right after `cpu_epp` in `status --json`: which CPUs share the larger
+  3D V-Cache L3 and which the smaller L3 of the frequency CCD, read only from the
+  kernel's cache topology as CPU lists for `taskset -c` and a libvirt `cpuset`, and the
+  mode the driver reports. Each profile in `status --json` gains `x3d_mode`.
+- TUNING.md gains section 11, pinning a VM to the frequency CCD from those lists; the idea
+  comes from unverified owner research and is unmeasured. FIELD-TEST.md section F13 and
+  MEASUREMENTS.md section M13 check the X3D assumptions on the hardware.
+- `doctor` and `status` say, read only, what can hold the GPU back. `GPU-services` warns
+  with the fix when `nvidia-powerd` is not installed, or installed but not active and
+  enabled, and
+  `GPU-power-limit` warns when the enforced limit sits below the driver default for a
+  reason outside this tool, naming the platform profile as the likely cause; neither
+  command enables a unit or writes the platform profile. New rows report the display
+  outputs of each GPU without waking the dGPU (`GPU-outputs`), the platform profile and
+  its choices, the BIOS (a WARN when DMI differs from what the last apply recorded,
+  within one boot only: the record lives in `/run`, so the reboot a BIOS update needs
+  clears it, and a record that survives it is a follow-up), the charger (a WARN on USB-C, with the negotiated watts), and the fans (a WARN when fan1
+  or fan2 reads 0 rpm while the other spins on the same chip, naming the chip when there
+  are several; any other fan is listed only). `status --json` gains a last
+  `platform` object, and an apply records `BIOS_VERSION` and `BIOS_DATE` in
+  `last-apply.env`; no new file is written. `docs/FIELD-TEST.md` F12 checks each row
+  against the raw reads on the machine.
+- The GUI edits the two optional NVIDIA GPU limits in Advanced, with the driver's range
+  in a caption and a problem for a value outside it. The running strip keeps its four CPU
+  figures; its tooltip and spoken text add the live GPU power limit and the clock cap
+  legion-powerctl recorded setting. Everything comes from the `status --json` poll and
+  goes through `configure`; the GUI runs no GPU tool.
+- `docs/FIELD-TEST.md`, the owner's checklist for walking the Legion through every claim
+  the headless suite cannot observe: the pacman install, real polkit prompts, the GUI on
+  KDE Plasma and GNOME, contrast and Orca, `legion-powerbench`, NVIDIA GPU control,
+  firmware events with and without the reapply hooks, AC and battery profiles, AppStream,
+  and owner research to confirm on this machine. `docs/MEASUREMENTS.md` is the template its
+  observations go in. Neither has been run: they hold no results yet. A new test checks
+  that the checklist runs only `legion-powerctl` and `legion-powerbench` subcommands and
+  options that exist, that both docs link only files that exist, and that they use plain
+  hyphens.
+- AppStream metainfo, `io.github.alexmacra.legion-powerctl`, installed to
+  `/usr/share/metainfo` and launching `legion-powerctl.desktop`, so software centres can
+  list the GUI. `make check` validates it with `appstreamcli validate --no-net` in the new
+  `lint-metainfo` gate, where a warning fails and a missing `appstreamcli` is a
+  `SKIPPED:` line; CI's Arch job always runs it. `verify-versions` also compares the RPM
+  `Version:` and the metainfo's newest release.
+- A Fedora RPM spec, `packaging/rpm/legion-powerctl.spec`, built from the `make dist`
+  tarball, with no `ryzenadj` or NVIDIA dependency, scriptlets that run nothing and
+  enable nothing, and a fresh install that boots `balanced`. A new CI job,
+  `rpm-package`, builds it in `fedora:latest` and runs `rpmlint`. `packaging/README.md`
+  lists the AUR and COPR steps and marks each publishing step as the owner's; the
+  PKGBUILD's commented release source now names the `make dist` release asset. Nothing is
+  published, tagged or uploaded, and the RPM has not been installed on Fedora hardware.
+- `docs/TESTED-MODELS.md`, a table of reported machines whose columns are the
+  compatibility form's fields. The form gains `GPU`, `legion-powerctl version`, `Outcome`
+  and a `Listing` consent box; only reports with that box ticked are listed. The one row
+  so far is the development machine, with every unrecorded cell left as `not recorded`.
+- `config.conf` may name `AC_PROFILE=` and `BATTERY_PROFILE=` (hand-edited). The boot
+  apply and the resume and AC reapply read the mains adapter under
+  `/sys/class/power_supply` and apply the profile for the current source, falling back to
+  `ACTIVE_PROFILE` for an unset key or an unknown source (one warning, exit 0); a missing,
+  invalid or scratch source profile applies `ACTIVE_PROFILE` and exits 1 naming the key.
+  `status` gains `On AC`, `On battery` and `Power source` lines and `status --json` a
+  `boot` object after `active_profile` (schema 1, additive); `doctor` gains a
+  `Power-source` row and, like `enable`, reads the limits back against the picked
+  profile; `select` keeps both keys, even over a damaged file, and `delete` guards them.
+  The GUI's boot cell reads `ON AC / ON BATTERY` when either key is set.
+- Opt-in reapply after resume and AC adapter changes:
+  `sudo legion-powerctl enable --reapply-on resume,ac` (or `resume`, `ac`, `none`) writes
+  `REAPPLY_ON=` to `config.conf`, after the boot service is enabled, active and reads back
+  no wrong limits, and enables only `legion-powerctl-reapply@resume.service`. The new
+  template unit and the udev rule `85-legion-powerctl.rules`, which starts the `ac`
+  instance on a `Mains` supply change, are always installed and stay inert until then:
+  `apply --event resume|ac` applies nothing unless `REAPPLY_ON` names the event and
+  `legion-powerctl.service` is enabled, so `disable`, which also clears `REAPPLY_ON`,
+  `systemctl disable` and `systemd.mask=` stop it too. An event apply is the boot apply
+  with a 30 s wait for the power lock; no daemon, timer, delay or retry. `last-apply.env`
+  gains `TRIGGER=boot|resume|ac|manual` (`last_apply.trigger` in JSON), `status` a
+  `Reapply on:` line and `status --json` a `reapply_on` list after `service` (schema 1,
+  additive), and `doctor` a last `Reapply` row that warns but never fails.
+- Profiles can cap the NVIDIA GPU with two optional keys, `GPU_POWER_LIMIT` (whole
+  watts) and `GPU_CLOCK_MAX` (whole MHz), set with `configure --gpu-power-limit` and
+  `--gpu-clock-max`; empty leaves the GPU untouched, and every shipped profile leaves
+  both empty. Every apply path sets them last, after the CPU limits, under the power
+  lock, through `nvidia-smi -pl` (read back from `power.limit`) and
+  `nvidia-smi -lgc <lowest supported>,<cap>`, only within the range the driver reports
+  at apply time. A value outside that range, one the driver rejects or a power limit that
+  does not read back makes the apply `RESULT=partial` and exit 1 with the CPU limits
+  still applied; a control the driver does not support, or an unavailable GPU, is a
+  warning that skips the key. What the tool set is recorded in
+  `/run/legion-powerctl/gpu-limits.env`, and a later profile without the key restores
+  only that: the driver's default power limit, `nvidia-smi -rgc` for the clock. A
+  `powerbench-*` scratch apply never restores, and a profile without GPU keys and
+  nothing to restore runs no `nvidia-smi` at all. `last-apply.env` gains
+  `GPU_POWER_APPLIED` and `GPU_CLOCK_APPLIED`.
+- `status --json` profiles gain `gpu_power_limit_w` and `gpu_clock_max_mhz`, and the
+  document a `gpu_set` object before `profiles` (null with no record; schema 1,
+  additive); the text `status` gains a `GPU limits set:` line. `doctor` gains a
+  `GPU-limits` row that checks the active profile's keys against the driver's range,
+  the last apply and the live power limit, without running `nvidia-smi` again.
+  `repair` restores and backs up the GPU limits too.
+- `doctor` prints up to six read-only NVIDIA rows after `Limits`: `GPU` (identity and
+  driver), `GPU-services` (`nvidia-powerd`, `nvidia-persistenced`, persistence mode),
+  `GPU-power-limit` and `GPU-clocks` (each with whether its limit or clock lock looks
+  settable, `untested` or `not supported by the driver`), `GPU-mode` (hybrid or
+  discrete, from the internal panel) and `GPU-firmware` (Lenovo firmware attribute
+  names, never values). Without a device only `GPU` and `GPU-firmware` print, and
+  without a readable GPU the limit and clock rows are left out.
+  They are OK, or WARN when the GPU cannot be read, never FAIL, so `enable` is
+  unchanged. `doctor` may wake a suspended dGPU and says so. `nvidia-smi` comes only
+  from a root-owned `/usr/bin` or `/usr/local/bin`, never from `PATH`.
+- `status --json` gains a `gpu` object (null without an NVIDIA display device; schema 1,
+  additive) and the text `status` a `GPU:` line. `status` never wakes a suspended
+  dGPU: it reports it `asleep` without running `nvidia-smi`. Unsupported or implausible
+  readings are null, never 0.
+- `status` reads the SMU limits back and compares them with the last apply, so a limit
+  that firmware overwrote after an apply no longer shows as confirmed. The text output
+  gains a `Live limits:` line and `status --json` a `live_limits` object (`in_force`,
+  `reverted`, `not_in_force`, `partly_read`, `unreadable` or `needs_root`; schema 1,
+  additive). Reading the SMU needs root, so a root `status` records its result in
+  `/run/legion-powerctl/live-limits.env`, and an unprivileged `status` and the GUI report
+  that record while it belongs to the current apply. The GUI shows `reverted by firmware`
+  or `limits not in force` as a failed badge with the drift in its tooltip and spoken line.
+  `status` still exits 0, and `doctor` and `status --waybar` are unchanged.
+- `docs/FIRMWARE-EVENTS.md`, a protocol for finding out on the Legion which events -
+  suspend and resume, AC changes, Fn+Q and desktop power-mode changes - revert the limits,
+  with an empty results table to fill on the machine.
 - `repair balanced-plus` and the GUI's **Repair balanced-plus** action back up
   the installed settings and recover the shipped 70/75/85 W at 72 C with stock
   frequencies and boost on. With lockdown off, recovery can remove an incomplete optional
@@ -322,9 +483,35 @@ project uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 - A `Copy report` button in the GUI's System checks dialog. It puts the doctor's own
   output, prefixed with the tool versions and the verdict, on the clipboard, including
   on the path where doctor could not run at all. Check rows are now selectable by mouse.
+- `legion-powerbench` records the GPU graphics clock (`clocks.gr`) in the same
+  `nvidia-smi` call it already makes, and `report` adds a GPU table for the steady-state
+  window (power, enforced limit, utilization, temperature, clock) and a `GPU VERDICT`
+  line: GPU-bound, not GPU-bound, or inconclusive. After a saturated ladder it names the
+  CPU limits compared, the throughput change when the file has one, and the Tctl cost.
+  A game run without a recorded score is called GPU-bound by telemetry only.
+  `LEGION_POWERBENCH_GPU_BUSY_PCT` (default 95) sets when the GPU counts as saturated. A
+  ladder whose restoration profile has GPU limits or an `X3D_MODE` refuses to start when
+  they changed since that profile was applied.
 
 ### Changed
 
+- The scope boundary moves again: the tool may now write the `amd_x3d_mode` attribute of
+  the `amd_x3d_vcache` driver, but only when a profile sets `X3D_MODE`. It still pins no
+  CPU and sets no cpuset or CPU isolation. README, WHY, PROFILES, ARCHITECTURE, SECURITY
+  and the man page say so.
+- The scope boundary moves: the GPU can now be limited, but only through the NVIDIA
+  driver's own interface and within the range it reports. There are still no overclocks,
+  voltage or clock offsets, memory clocks, persistence-mode changes, VBIOS changes, fan
+  EC writes or Lenovo cTGP/PPAB writes. README, WHY, TUNING, ARCHITECTURE, PROFILES and
+  the man page say so.
+- The boot unit allows the nvidia character major by every name current and older
+  drivers register for it in `/proc/devices` (`DeviceAllow=char-nvidiactl rw`,
+  `DeviceAllow=char-nvidia rw` and `DeviceAllow=char-nvidia-frontend rw`; a name the
+  running driver does not register grants nothing): `/dev/nvidiactl`, `/dev/nvidia0` and
+  the other nodes on that major, while `/dev/nvidia-uvm` and `/dev/nvidia-caps`, on their own
+  majors, stay closed. Its start timeout
+  rises from 30 s to 90 s to cover the `nvidia-smi` calls after the CPU steps. The
+  Arch package lists `nvidia-utils` as an optional dependency.
 - The GUI has a new look: flat hairline cards with one teal accent, a status strip
   across the top, a profile rail that marks the running profile, and **Apply now** pinned
   below the form so it never scrolls away. It is light or dark to follow the desktop's
@@ -347,6 +534,19 @@ project uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
   which is also the case where selection degenerates to `PATH` order. Candidates at the
   same version are reported as a tie rather than as stale, because that tie is broken by
   `PATH` order and on a default Arch `PATH` the loser is the packaged binary.
+- `make check` and `make check-strict` end with a `Gate summary` block that names the
+  commit, the machine, the tool versions and each gate, test tier or suite case that was
+  skipped, and calls a run with skips `PASSED WITH N SKIPS - not a full pass`. Until now
+  a `make check` without fish and PySide6 ended on ruff's `All checks passed!`, with
+  unittest's `OK` for 300-odd skipped GUI tests on stderr just above it and the fish
+  skip several hundred lines further up. `CONTRIBUTING.md` and the pull request template
+  ask for that block wherever a gate result is stated. To read the skips from one
+  transcript, both targets now send what their gates print on stderr to stdout with the
+  rest, and run their gates one at a time under `make -j` too.
+- `legion-powerbench` CSVs have 19 columns: `gpu_clock_mhz` is appended after
+  `throughput`, so columns 1 to 18 keep their names and positions, and `report` still
+  reads 0.3.0 CSVs with the same CPU output. Implausible GPU readings (over 400 W,
+  150 C, 100% or 5000 MHz, or not a number) are left blank instead of stored.
 
 ## 0.3.0 - 2026-08-14
 

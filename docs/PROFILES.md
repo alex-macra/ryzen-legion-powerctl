@@ -4,6 +4,10 @@ Each profile is a strict `KEY=VALUE` file. Unknown keys are rejected so spelling
 
 `config.conf` names the boot profile with `ACTIVE_PROFILE=NAME`. With no `config.conf` at all, boot applies `balanced`. A `config.conf` that exists but sets no `ACTIVE_PROFILE` (for example an empty file) still applies `balanced`, so the machine keeps its limits, but the boot unit then exits with an error saying why and `doctor` flags it, so a damaged file is not mistaken for a choice. A `config.conf` that names a `powerbench-*` scratch profile, which `select`, `configure --select` and `wizard` all refuse, is handled the same way: boot applies `balanced`, exits with an error naming the scratch profile, and `doctor` flags it.
 
+`config.conf` may also name `AC_PROFILE=NAME` and `BATTERY_PROFILE=NAME`, set by hand with `sudoedit /etc/legion-powerctl/config.conf`; an empty value means unset, and a key set twice is refused with its line number, and a key naming an invalid profile name is refused naming the key. When either is set, an apply without a PROFILE - the boot unit, and the resume and AC reapply hooks (`enable --reapply-on resume,ac`), which run that same apply - reads the mains adapter under `/sys/class/power_supply` and applies `AC_PROFILE` on AC power and `BATTERY_PROFILE` on battery, saying which one it took and why. The side whose key is unset applies `ACTIVE_PROFILE`. Only a supply of type `Mains` counts, as systemd decides: any one online is AC, at least one offline with none online is battery. With no such supply, or none that reads `online` as 0 or 1, the source is unknown: the apply warns once, applies `ACTIVE_PROFILE` and exits 0. A key whose profile does not exist, is invalid or is a `powerbench-*` scratch profile makes the apply take `ACTIVE_PROFILE` (with its own fallbacks above), then exit with an error naming the key, and `doctor` fails it whichever source the machine is on. An explicit `apply PROFILE` ignores both keys. `status`, `status --json` (the `boot` object), `doctor` (the `Power-source` row and the `Limits` and `GPU-limits` rows) and `enable` judge the profile the source picks; `select` keeps both keys and says they still apply, and `delete` refuses either profile without `--force`, which clears the key (and only that line when `config.conf` sets no `ACTIVE_PROFILE`). Without `--reapply-on ac`, plugging in or unplugging does not change the profile in force: the other source's profile takes over only at the next boot, resume reapply or `apply`, and until then `doctor` (and the GUI checks badge) fails the `Limits` row as drift.
+
+`config.conf` may also set `BATTERY_CONSERVATION=on` or `off`, which lives only there and never in a profile. Set it with `sudo legion-powerctl battery conservation on|off`, which writes the battery charge mode now and then records the key, or remove it with `sudo legion-powerctl battery conservation unset`; an empty value means unset, any other value or a second line is refused with its line number. Every apply without a PROFILE (the boot unit, the resume and AC reapply hooks, and a plain `apply`) then holds it through the one control the kernel offers: the battery's `charge_types` (`Long_Life` or `Standard`), else ideapad's `conservation_mode`, else LenovoLegionLinux's `battery_conservation` (`1` or `0`), and writes nothing when conservation already reads that value. Rapid charge is only read, never written, so `on` is refused while rapid charge is on, and the boot apply then warns and writes nothing. When rapid charge is not exposed or cannot be read, `on` warns that the driver turns it off if it was on, and goes ahead. A battery problem at apply time is a warning and never changes the apply's result; `apply PROFILE` and `repair` never touch the battery. Without the key nothing is written, and the firmware keeps whatever charge mode it has. `legion-powerctl battery status`, `status` (the `Battery charge:` line), `status --json` (the `battery` object) and `doctor` (the `Charge-mode` row) report it, read only. `select`, `delete --force` and `enable --reapply-on` keep the key.
+
 ## Metadata
 
 ### `DESCRIPTION`
@@ -89,6 +93,59 @@ Accepted values:
 - `unchanged`
 
 EPP is a preference hint used by `amd-pstate-epp`; it is not a hard wattage limit. Leave it as `unchanged` unless there is a specific reason to override the value selected by the desktop power-profile service.
+
+## NVIDIA GPU limits
+
+Both keys are optional. Empty or absent means the GPU is left untouched, and every shipped profile leaves both empty. Set them with `configure NAME --gpu-power-limit W --gpu-clock-max MHz`; an empty argument (`--gpu-power-limit ''`) clears a key. The GUI does not edit them yet, and saving a profile from it keeps them.
+
+### `GPU_POWER_LIMIT`
+
+The NVIDIA GPU power limit, in whole watts. The profile accepts 1 to 1000; the real bound is the range the driver reports at apply time (`power.min_limit` to `power.max_limit`). The tool sets it with `nvidia-smi -pl` and reads `power.limit` back.
+
+### `GPU_CLOCK_MAX`
+
+A cap on the NVIDIA graphics clock, in whole MHz. The profile accepts 100 to 10000; at apply time it must lie between the lowest graphics clock the driver supports and `clocks.max.gr`, the design maximum. The tool locks the clock range to `<lowest supported>,<cap>` with `nvidia-smi -lgc`, so the GPU can still idle down. No query field reports a clock lock, so the best outcome is the driver's own confirmation, recorded as `accepted`.
+
+In discrete-GPU (MUX) mode the NVIDIA GPU also draws the desktop, so a low clock cap makes the whole desktop sluggish, not only games.
+
+### How they are applied
+
+- The GPU step runs last, after every CPU limit is in place, under the same power-operation lock, through a root-owned `nvidia-smi` in `/usr/bin` or `/usr/local/bin` only.
+- A value outside the driver's range is refused before anything is written. That, a value the driver rejects, or a power limit that does not read back makes the apply `RESULT=partial` and exit 1, with the CPU limits and the other key still applied.
+- A control the driver reports as not supported is a warning that skips only that key; GeForce laptop drivers commonly refuse `-pl`. No NVIDIA GPU, no driver, no `nvidia-smi`, no answer within 5 s, or more than one NVIDIA GPU is a warning that skips both keys. If only the supported-clocks query fails or does not answer within 5 s, the warning skips `GPU_CLOCK_MAX` alone, recorded as `unavailable`. The apply still succeeds.
+- What the tool set is recorded in `/run/legion-powerctl/gpu-limits.env`. When a later profile has no value for a key, the tool restores only a key that record holds: the power limit goes back to the driver's default, which can differ from the limit in force before the first set, and `nvidia-smi -rgc` removes any graphics clock lock, including one another tool set after this one. A key that cannot be recorded there is never written: apply skips it with a warning naming the record path.
+- A `powerbench-*` scratch profile never restores, so a `legion-powerbench` ladder runs with the GPU as the running profile set it.
+- Both limits reset when the machine reboots or the nvidia driver reloads. `disable` leaves them set until the next apply or reboot.
+- The last-apply record carries `GPU_POWER_APPLIED` and `GPU_CLOCK_APPLIED`: `unchanged`, `yes`, `accepted`, `no`, `refused`, `unsupported`, `unavailable`, `restored` or `restore_failed`. `status` shows what is set and `doctor` checks it on its `GPU-limits` line; neither changes the GPU.
+
+An example only, not a recommendation; uncomment and adjust after checking the range `legion-powerctl doctor` reports on its `GPU-power-limit` and `GPU-clocks` lines:
+
+```ini
+# GPU_POWER_LIMIT=120
+# GPU_CLOCK_MAX=1800
+```
+
+## AMD X3D preference
+
+### `X3D_MODE`
+
+Optional. `cache` asks the kernel's `amd_x3d_vcache` driver to prefer the CCD with the larger (3D V-Cache) L3 when it schedules, and `frequency` the CCD with the smaller L3 and the higher clocks. Empty or absent leaves the preference untouched, and every shipped profile leaves it empty. Set it with `configure NAME --x3d-mode cache`; `--x3d-mode ''` clears it. The GUI does not edit it yet, and saving a profile from it keeps it.
+
+The control is the `amd_x3d_mode` attribute of the `AMDI0101` device under `/sys/bus/platform/drivers/amd_x3d_vcache/`. It exists only on dual-CCD X3D CPUs, with kernel 6.13 or newer and firmware that exposes that device. `legion-powerctl doctor` shows on its `CCD-map` line which CPUs share which L3, and on its `X3D-mode` line whether the control is there and what it reads.
+
+- The step runs right after EPP, under the same power-operation lock. When the driver already reads the value, nothing is written: `AMD X3D mode: cache (already set)`.
+- What the tool sets, and the mode the driver read before, is recorded in `/run/legion-powerctl/x3d-mode.env` before the write. A mode that cannot be recorded there is never written: apply skips it with a warning naming the record path.
+- When a later profile has no value, the tool writes the recorded earlier mode back, but only while the driver still reads what the tool set (`restored`). A mode changed outside the tool since then is left as it is, and the record is dropped (`released`).
+- A `powerbench-*` scratch profile never restores, so a `legion-powerbench` ladder runs with the preference the running profile set.
+- `disable` leaves the mode set until the next apply or a reboot.
+- A missing or unusable control, a mode that cannot be recorded, or a write the driver does not take is a warning that skips the key. The key never fails an apply or changes its exit status.
+- The last-apply record carries `X3D_MODE_APPLIED`: `unchanged`, `yes`, `no`, `unsupported`, `unavailable`, `restored`, `restore_failed` or `released`. `status` shows the map and the mode, and `doctor` checks the mode against the active profile; neither writes it.
+
+An example only, not a recommendation; uncomment it only after `legion-powerctl doctor` shows a `cache CCD` on its `CCD-map` line and a mode on its `X3D-mode` line:
+
+```ini
+# X3D_MODE=cache
+```
 
 ## Creating a profile
 

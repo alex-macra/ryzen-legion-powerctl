@@ -23,6 +23,7 @@ cat > "$TMP/bin/systemctl" <<'EOF_SYSTEMCTL'
 case "$*" in
     "is-enabled "*) printf 'enabled\n' ;;
     "is-active tlp.service") printf 'active\n' ;;
+    "is-active nvidia-powerd.service") printf 'active\n' ;;
     "is-active "*) printf 'inactive\n' ;;
 esac
 EOF_SYSTEMCTL
@@ -35,8 +36,11 @@ EOF_PYTHON
 printf '#!/bin/sh\n' > "$TMP/bin/legion-powerctl-gui"
 chmod +x "$TMP/bin/systemctl" "$TMP/bin/python3" "$TMP/bin/legion-powerctl-gui"
 
+# AC_PROFILE on the fake root's AC supply, so the fixture carries an OK Power-source row.
+printf 'ACTIVE_PROFILE=balanced-plus\nAC_PROFILE=balanced-plus\n' > "$ETC/config.conf"
+
 mkdir -p "$TMP/sysbin"
-for tool in bash awk cat date grep head install mkdir mktemp od readlink rm sed sort tr; do
+for tool in bash awk cat date grep head install mkdir mktemp od readlink rm sed sort timeout tr; do
     ln -sf "$(command -v "$tool")" "$TMP/sysbin/$tool"
 done
 

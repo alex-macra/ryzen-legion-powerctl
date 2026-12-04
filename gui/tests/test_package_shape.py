@@ -11,7 +11,7 @@ REPO = PACKAGE.parents[1]
 
 MAX_LINES = 300
 
-LONGER_ALLOWED = {"model.py": 340}
+LONGER_ALLOWED = {"model.py": 350}
 
 COLOUR_ALLOWED = {"scheme.py"}
 
@@ -57,6 +57,14 @@ class PackageShapeTest(unittest.TestCase):
             {path.name for path in self.modules()} - {"__init__.py"}, listed,
             "docs/ARCHITECTURE.md's module table and the package disagree",
         )
+
+    def test_no_module_names_the_gpu_tool(self):
+        for path in self.modules():
+            with self.subTest(module=path.name):
+                self.assertNotIn(
+                    "nvidia-smi", path.read_text(encoding="utf-8"),
+                    "the GUI learns about the GPU only from status --json and never runs a probe",
+                )
 
     def test_only_one_module_builds_a_privileged_command(self):
         call = re.compile(r"(?<![A-Za-z_])privileged_command\(")

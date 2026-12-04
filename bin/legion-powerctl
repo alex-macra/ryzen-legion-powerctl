@@ -17,7 +17,8 @@ if (( EUID == 0 )); then
 fi
 if [[ "${LEGION_POWERCTL_TESTING:-0}" != 1 ]]; then
     unset LEGION_POWERCTL_RYZENADJ_BIN LEGION_POWERCTL_POWERPROFILESCTL_BIN \
-        LEGION_POWERCTL_SYSTEMCTL_BIN LEGION_POWERCTL_PYTHON_BIN
+        LEGION_POWERCTL_SYSTEMCTL_BIN LEGION_POWERCTL_PYTHON_BIN \
+        LEGION_POWERCTL_NVIDIA_SMI_BIN
 fi
 
 readonly ETC_DIR="${LEGION_POWERCTL_ETC_DIR:-/etc/legion-powerctl}"
@@ -34,6 +35,15 @@ readonly SMU_SYSFS_DIR="${LEGION_POWERCTL_SMU_SYSFS_DIR:-/sys/kernel/ryzen_smu_d
 readonly LOCKDOWN_PATH="${LEGION_POWERCTL_LOCKDOWN_PATH:-/sys/kernel/security/lockdown}"
 readonly DEV_MEM_PATH="${LEGION_POWERCTL_DEV_MEM_PATH:-/dev/mem}"
 readonly MODULES_ROOT="${LEGION_POWERCTL_MODULES_ROOT:-/sys/module}"
+readonly PCI_ROOT="${LEGION_POWERCTL_PCI_ROOT:-/sys/bus/pci/devices}"
+readonly DRM_ROOT="${LEGION_POWERCTL_DRM_ROOT:-/sys/class/drm}"
+readonly FIRMWARE_ATTRS_ROOT="${LEGION_POWERCTL_FIRMWARE_ATTRS_ROOT:-/sys/class/firmware-attributes}"
+readonly POWER_SUPPLY_ROOT="${LEGION_POWERCTL_POWER_SUPPLY_ROOT:-/sys/class/power_supply}"
+readonly ACPI_PLATFORM_PROFILE="${LEGION_POWERCTL_ACPI_PLATFORM_PROFILE:-/sys/firmware/acpi/platform_profile}"
+readonly PLATFORM_PROFILE_ROOT="${LEGION_POWERCTL_PLATFORM_PROFILE_ROOT:-/sys/class/platform-profile}"
+readonly HWMON_ROOT="${LEGION_POWERCTL_HWMON_ROOT:-/sys/class/hwmon}"
+readonly X3D_DRIVER_DIR="${LEGION_POWERCTL_X3D_DRIVER_DIR:-/sys/bus/platform/drivers/amd_x3d_vcache}"
+readonly PLATFORM_BUS_ROOT="${LEGION_POWERCTL_PLATFORM_BUS_ROOT:-/sys/bus/platform}"
 readonly MODULES_LOAD_CONF="${LEGION_POWERCTL_MODULES_LOAD_CONF:-/etc/modules-load.d/legion-powerctl.conf}"
 readonly SMU_BLACKLIST_FILE="${LEGION_POWERCTL_SMU_BLACKLIST_FILE:-/etc/modprobe.d/legion-powerctl-no-ryzen-smu.conf}"
 readonly GUI_LAUNCHER="${LEGION_POWERCTL_GUI_LAUNCHER:-/usr/bin/legion-powerctl-gui}"
@@ -42,6 +52,9 @@ readonly PYTHON_BIN="${LEGION_POWERCTL_PYTHON_BIN:-python3}"
 readonly BOOT_ID_PATH="${LEGION_POWERCTL_BOOT_ID_PATH:-/proc/sys/kernel/random/boot_id}"
 readonly MIN_RYZENADJ_VERSION="${LEGION_POWERCTL_MIN_RYZENADJ_VERSION:-0.19.0}"
 readonly SERVICE_NAME="${LEGION_POWERCTL_SERVICE_NAME:-legion-powerctl.service}"
+readonly REAPPLY_RESUME_UNIT=legion-powerctl-reapply@resume.service
+readonly UDEV_RULE="${LEGION_POWERCTL_UDEV_RULE:-/usr/lib/udev/rules.d/85-legion-powerctl.rules}"
+readonly EVENT_LOCK_WAIT_S="${LEGION_POWERCTL_EVENT_LOCK_WAIT_S:-30}"
 readonly TESTING="${LEGION_POWERCTL_TESTING:-0}"
 readonly DRY_RUN_DEFAULT="${LEGION_POWERCTL_DRY_RUN:-0}"
 readonly MIN_POWER_W="${LEGION_POWERCTL_MIN_POWER_W:-5}"
@@ -49,22 +62,36 @@ readonly MAX_POWER_W="${LEGION_POWERCTL_MAX_POWER_W:-200}"
 readonly MIN_TEMP_C="${LEGION_POWERCTL_MIN_TEMP_C:-50}"
 readonly MAX_TEMP_C="${LEGION_POWERCTL_MAX_TEMP_C:-100}"
 readonly BALANCED_PLUS_MAX_TEMP_C=82
+readonly MIN_GPU_POWER_W=1
+readonly MAX_GPU_POWER_W=1000
+readonly MIN_GPU_CLOCK_MHZ=100
+readonly MAX_GPU_CLOCK_MHZ=10000
 
 readonly -a PROFILE_KEYS=(
     STAPM_W SLOW_W FAST_W TEMP_C
     POWER_PROFILE MIN_FREQ_MHZ MAX_FREQ_MHZ BOOST EPP
+    GPU_POWER_LIMIT GPU_CLOCK_MAX X3D_MODE
 )
 
 readonly -a STOCK_LIMIT_KEYS=(STAPM_W SLOW_W FAST_W TEMP_C)
 
 readonly -a LAST_APPLY_KEYS=(
-    PROFILE RESULT VERIFIED BOOST_APPLIED "${PROFILE_KEYS[@]}" APPLIED_AT
+    PROFILE RESULT VERIFIED BOOST_APPLIED GPU_POWER_APPLIED GPU_CLOCK_APPLIED X3D_MODE_APPLIED TRIGGER
+    BIOS_VERSION BIOS_DATE "${PROFILE_KEYS[@]}" APPLIED_AT
 )
+
+readonly -a REAPPLY_EVENTS=(resume ac)
+
+readonly -a LIVE_LIMITS_KEYS=(PROFILE APPLIED_AT STATE DETAIL CHECKED_AT)
+readonly -a LIVE_RECORD_STATES=(in_force reverted not_in_force partly_read)
+readonly -a GPU_RECORD_KEYS=(BUS_ID POWER_LIMIT_W POWER_LIMIT_PRIOR_W CLOCK_MAX_MHZ SET_AT)
+readonly -a X3D_RECORD_KEYS=(MODE PRIOR SET_AT)
 
 declare -rA PROFILE_KEY_UNSET=(
     [STAPM_W]="" [SLOW_W]="" [FAST_W]="" [TEMP_C]=""
     [POWER_PROFILE]=unchanged [MIN_FREQ_MHZ]=unchanged [MAX_FREQ_MHZ]=unchanged
     [BOOST]=unchanged [EPP]=unchanged
+    [GPU_POWER_LIMIT]="" [GPU_CLOCK_MAX]="" [X3D_MODE]=""
 )
 
 declare -rA CONFIGURE_FLAG_VAR=(
@@ -72,11 +99,15 @@ declare -rA CONFIGURE_FLAG_VAR=(
     [--power-profile]=POWER_PROFILE
     [--min-mhz]=MIN_FREQ_MHZ [--max-mhz]=MAX_FREQ_MHZ
     [--boost]=BOOST [--epp]=EPP [--description]=PROFILE_DESCRIPTION
+    [--gpu-power-limit]=GPU_POWER_LIMIT [--gpu-clock-max]=GPU_CLOCK_MAX
+    [--x3d-mode]=X3D_MODE
 )
 
 readonly -a POWER_PROFILE_VALUES=(balanced performance power-saver unchanged)
 readonly -a BOOST_VALUES=(on off unchanged)
 readonly -a EPP_VALUES=(performance balance_performance balance_power power unchanged)
+readonly -a X3D_MODE_VALUES=(cache frequency)
+readonly -a BATTERY_CONSERVATION_VALUES=(on off)
 
 if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
     readonly C_BOLD=$'\033[1m'
@@ -100,6 +131,7 @@ legion-powerctl - configurable Ryzen CPU limits for Lenovo Legion laptops
 
 Usage:
   legion-powerctl apply [PROFILE] [--dry-run] [--boot]
+  legion-powerctl apply --event resume|ac [--dry-run]
   legion-powerctl configure PROFILE [OPTIONS]
   legion-powerctl wizard [PROFILE]
   legion-powerctl select PROFILE [--apply]
@@ -108,8 +140,10 @@ Usage:
   legion-powerctl delete PROFILE [--force]
   legion-powerctl status [--json|--waybar]
   legion-powerctl doctor
+  legion-powerctl battery [status]
+  legion-powerctl battery conservation on|off|unset
   legion-powerctl repair balanced-plus [--dry-run]
-  legion-powerctl enable [--force]
+  legion-powerctl enable [--force] [--reapply-on resume|ac|resume,ac|none]
   legion-powerctl disable
   legion-powerctl restore-frequency [--boost on|off|unchanged] [--dry-run]
   legion-powerctl baseline [--capture|--show]
@@ -126,6 +160,12 @@ Configure options:
   --boost VALUE             on, off, or unchanged
   --epp VALUE               performance, balance_performance, balance_power,
                             power, or unchanged
+  --gpu-power-limit W       NVIDIA GPU power limit in whole watts, within the
+                            driver's range; '' leaves the GPU untouched
+  --gpu-clock-max MHz       NVIDIA graphics clock cap in whole MHz, within the
+                            driver's range; '' leaves the GPU untouched
+  --x3d-mode MODE           AMD X3D scheduling preference: cache or frequency;
+                            '' leaves it untouched
   --description TEXT        Human-readable profile description
   --select                  Make this the active boot profile
   --apply                   Apply immediately after saving
@@ -141,7 +181,14 @@ Examples:
   sudo systemctl restart legion-powerctl.service
 
 The systemd service is a one-shot boot service. It has no timer and does not
-remain running after the limits are applied.
+remain running after the limits are applied. Resume and AC adapter events
+reapply the boot profile only after an opt-in: 'enable --reapply-on resume,ac'
+sets REAPPLY_ON in config.conf, and 'disable' or '--reapply-on none' clears it.
+
+battery conservation on|off sets BATTERY_CONSERVATION in config.conf and applies
+it now through the battery driver's own attribute; the boot apply holds it.
+Rapid charge is never changed, so 'on' is refused while rapid charge is on.
+'unset' removes the key and leaves the firmware's setting alone.
 
 repair balanced-plus backs up the installed profile and applies 70/75/85 W at
 72 C, balanced mode, stock frequencies, boost on and balance_performance EPP.
@@ -168,6 +215,9 @@ APPLY_SCRATCH_OK=0
 DOCTOR_BEFORE_ENABLE=0
 LOCKLESS_SELECT=0
 LOCK_SKIPPED=0
+LOCK_WAIT_S=""
+LOCK_WAIT_EVENT=""
+LOCK_BUSY_MESSAGE=""
 acquire_mutation_lock() {
     [[ -z "$MUTATION_LOCK_FD" ]] && (( LOCK_SKIPPED == 0 )) || return 0
     [[ -x /usr/bin/flock ]] || die "flock from util-linux is required for power operations."
@@ -186,7 +236,13 @@ acquire_mutation_lock() {
     exec {MUTATION_LOCK_FD}>> "$lock" || die "Could not open the power-operation lock."
     umask "$old_umask"
     chmod 0600 -- "$lock" || die "Could not restrict the power-operation lock."
-    /usr/bin/flock -n "$MUTATION_LOCK_FD" || die "Another power operation is already running. Try again when it finishes."
+    if [[ -n "$LOCK_WAIT_S" ]]; then
+        /usr/bin/flock -w "$LOCK_WAIT_S" "$MUTATION_LOCK_FD" || \
+            die "Another power operation still held the lock after $LOCK_WAIT_S s; the reapply after $LOCK_WAIT_EVENT did not run."
+        return 0
+    fi
+    /usr/bin/flock -n "$MUTATION_LOCK_FD" || \
+        die "${LOCK_BUSY_MESSAGE:-Another power operation is already running. Try again when it finishes.}"
 }
 
 in_list() {
@@ -405,14 +461,26 @@ ensure_config_dirs() {
 
 ACTIVE_PROFILE="balanced"
 CONFIG_NAMES_PROFILE=0
+REAPPLY_ON=""
+AC_PROFILE=""
+BATTERY_PROFILE=""
+BATTERY_CONSERVATION=""
+BOOT_SOURCE=unknown
+BOOT_KEY=ACTIVE_PROFILE
+BOOT_PROFILE=""
 RYZENADJ_DRIFT=""
 load_global_config() {
     ACTIVE_PROFILE="balanced"
     CONFIG_NAMES_PROFILE=0
+    REAPPLY_ON=""
+    AC_PROFILE=""
+    BATTERY_PROFILE=""
+    BATTERY_CONSERVATION=""
     refuse_unsafe_file "$CONFIG_FILE"
     [[ -r "$CONFIG_FILE" ]] || return 0
 
-    local raw line key value lineno=0 seen_line=0
+    local raw line key value lineno=0 seen_line=0 reapply_line=0
+    local -A source_line=()
     while IFS= read -r raw || [[ -n "$raw" ]]; do
         ((lineno += 1))
         line="$(trim "$raw")"
@@ -427,11 +495,165 @@ load_global_config() {
                 ACTIVE_PROFILE="$value"
                 CONFIG_NAMES_PROFILE=1
                 ;;
+            REAPPLY_ON)
+                (( reapply_line == 0 )) || die "$CONFIG_FILE:$lineno: duplicate key 'REAPPLY_ON' (first set on line $reapply_line)"
+                reapply_line="$lineno"
+                REAPPLY_ON="$(reapply_list "$value")" || \
+                    die "$CONFIG_FILE:$lineno: REAPPLY_ON must be resume, ac, resume,ac or none (got '$value')"
+                ;;
+            AC_PROFILE|BATTERY_PROFILE)
+                [[ -z "${source_line[$key]:-}" ]] || \
+                    die "$CONFIG_FILE:$lineno: duplicate key '$key' (first set on line ${source_line[$key]})"
+                source_line[$key]="$lineno"
+                printf -v "$key" '%s' "$value"
+                ;;
+            BATTERY_CONSERVATION)
+                [[ -z "${source_line[$key]:-}" ]] || \
+                    die "$CONFIG_FILE:$lineno: duplicate key '$key' (first set on line ${source_line[$key]})"
+                source_line[$key]="$lineno"
+                [[ -z "$value" ]] || in_list "$value" "${BATTERY_CONSERVATION_VALUES[@]}" || \
+                    die "$CONFIG_FILE:$lineno: BATTERY_CONSERVATION must be on or off (got '$value')"
+                BATTERY_CONSERVATION="$value"
+                ;;
             *) die "$CONFIG_FILE:$lineno: unknown key '$key'" ;;
         esac
     done < "$CONFIG_FILE"
 
     valid_profile_name "$ACTIVE_PROFILE" || die "$CONFIG_FILE: invalid ACTIVE_PROFILE '$ACTIVE_PROFILE'"
+    for key in AC_PROFILE BATTERY_PROFILE; do
+        [[ -z "${!key}" ]] || valid_profile_name "${!key}" || die "$CONFIG_FILE: invalid $key '${!key}'"
+    done
+}
+
+# Prints ac, battery or unknown, the way systemd's on_ac_power() decides: only a Mains
+# supply that is not a device's own counts, any of them online means AC, and at least one
+# that reads 0 with none online means battery. Builtins only, and it never fails.
+power_source() {
+    local LC_ALL=C supply type scope online battery=0
+    for supply in "$POWER_SUPPLY_ROOT"/*; do
+        nv_read_file type "$supply/type"
+        [[ "$type" == Mains ]] || continue
+        nv_read_file scope "$supply/scope"
+        [[ "$scope" != Device ]] || continue
+        nv_read_file online "$supply/online"
+        case "$online" in
+            1) printf 'ac'; return 0 ;;
+            0) battery=1 ;;
+        esac
+    done
+    if (( battery == 1 )); then printf 'battery'; else printf 'unknown'; fi
+}
+
+# The profile the power source picks, after load_global_config: BOOT_SOURCE is ac, battery
+# or unknown, BOOT_KEY the config key that named BOOT_PROFILE. The profile file is not read.
+resolve_boot_profile() {
+    BOOT_SOURCE="$(power_source)"
+    BOOT_KEY=ACTIVE_PROFILE BOOT_PROFILE="$ACTIVE_PROFILE"
+    if [[ "$BOOT_SOURCE" == ac && -n "$AC_PROFILE" ]]; then
+        BOOT_KEY=AC_PROFILE BOOT_PROFILE="$AC_PROFILE"
+    elif [[ "$BOOT_SOURCE" == battery && -n "$BATTERY_PROFILE" ]]; then
+        BOOT_KEY=BATTERY_PROFILE BOOT_PROFILE="$BATTERY_PROFILE"
+    fi
+}
+
+# Prints why NAME cannot boot and succeeds, or fails when it can.
+boot_profile_problem() {
+    local name="$1" path
+    if [[ "$name" == powerbench-* ]]; then
+        printf 'is a legion-powerbench scratch profile'
+        return 0
+    fi
+    path="$(profile_path "$name")"
+    if [[ ! -e "$path" && ! -L "$path" ]]; then
+        printf 'does not exist'
+    elif ! (load_profile "$name" && validate_profile "$name") >/dev/null 2>&1; then
+        printf 'is invalid'
+    else
+        return 1
+    fi
+}
+
+# The profile a boot applies now: the one the power source picks when it can boot,
+# ACTIVE_PROFILE otherwise. Doctor and the enable read-back judge the limits against it.
+boot_target_profile() {
+    if [[ "$BOOT_KEY" != ACTIVE_PROFILE ]] && ! boot_profile_problem "$BOOT_PROFILE" >/dev/null; then
+        printf '%s' "$BOOT_PROFILE"
+    else
+        printf '%s' "$ACTIVE_PROFILE"
+    fi
+}
+
+power_source_text() {
+    case "$1" in
+        ac) printf 'AC power' ;;
+        battery) printf 'battery' ;;
+        *) printf 'unknown' ;;
+    esac
+}
+
+power_source_label() {
+    if [[ "$1" == ac ]]; then printf 'AC'; else power_source_text "$1"; fi
+}
+
+# Prints LIST in its stored form: the named events in REAPPLY_EVENTS order, joined by
+# commas, or nothing for empty and none. Fails on any other token, an empty token, or
+# none beside anything else.
+reapply_list() {
+    local LC_ALL=C list="$1" token event out=""
+    local -A named=()
+    local -a tokens=()
+    list="$(trim "$list")"
+    [[ -n "$list" && "$list" != none ]] || return 0
+    [[ "$list" != *[[:cntrl:]]* && "$list" != *, ]] || return 1
+    IFS=, read -r -a tokens <<<"$list"
+    for token in "${tokens[@]}"; do
+        token="$(trim "$token")"
+        in_list "$token" "${REAPPLY_EVENTS[@]}" || return 1
+        named[$token]=1
+    done
+    for event in "${REAPPLY_EVENTS[@]}"; do
+        [[ -z "${named[$event]:-}" ]] || out+="${out:+,}$event"
+    done
+    printf '%s' "$out"
+}
+
+reapply_names() {
+    [[ ",$1," == *",$2,"* ]]
+}
+
+reapply_text() {
+    local list="${1:-off}"
+    printf '%s' "${list//,/, }"
+}
+
+reapply_json() {
+    local event first=1
+    printf '['
+    for event in "${REAPPLY_EVENTS[@]}"; do
+        reapply_names "$REAPPLY_ON" "$event" || continue
+        (( first == 1 )) || printf ','
+        first=0
+        printf '"%s"' "$event"
+    done
+    printf ']'
+}
+
+# The value of the first KEY line, read line by line rather than through
+# load_global_config so a broken file can still be repaired. Fails when there is none.
+config_first_value() {
+    local key="$1" raw line
+    regular_file "$CONFIG_FILE" && [[ -r "$CONFIG_FILE" ]] || return 1
+    while IFS= read -r raw || [[ -n "$raw" ]]; do
+        line="$(trim "$raw")"
+        [[ "$line" == *=* && "$(trim "${line%%=*}")" == "$key" ]] || continue
+        printf '%s' "$(trim "${line#*=}")"
+        return 0
+    done < "$CONFIG_FILE"
+    return 1
+}
+
+config_reapply_value() {
+    config_first_value REAPPLY_ON
 }
 
 set_profile_defaults() {
@@ -445,6 +667,9 @@ set_profile_defaults() {
     MAX_FREQ_MHZ=unchanged
     BOOST=unchanged
     EPP=unchanged
+    GPU_POWER_LIMIT=""
+    GPU_CLOCK_MAX=""
+    X3D_MODE=""
     PROFILE_DESCRIPTION=""
 }
 
@@ -548,6 +773,17 @@ validate_profile() {
     in_list "$EPP" "${EPP_VALUES[@]}" || \
         die "EPP must be performance, balance_performance, balance_power, power, or unchanged."
 
+    if [[ -n "$GPU_POWER_LIMIT" ]]; then
+        { is_uint "$GPU_POWER_LIMIT" && (( GPU_POWER_LIMIT >= MIN_GPU_POWER_W && GPU_POWER_LIMIT <= MAX_GPU_POWER_W )); } || \
+            die "GPU_POWER_LIMIT must be empty (leave the GPU untouched) or whole watts from ${MIN_GPU_POWER_W} to ${MAX_GPU_POWER_W} (got '$GPU_POWER_LIMIT')."
+    fi
+    if [[ -n "$GPU_CLOCK_MAX" ]]; then
+        { is_uint "$GPU_CLOCK_MAX" && (( GPU_CLOCK_MAX >= MIN_GPU_CLOCK_MHZ && GPU_CLOCK_MAX <= MAX_GPU_CLOCK_MHZ )); } || \
+            die "GPU_CLOCK_MAX must be empty (leave the GPU untouched) or whole MHz from ${MIN_GPU_CLOCK_MHZ} to ${MAX_GPU_CLOCK_MHZ} (got '$GPU_CLOCK_MAX')."
+    fi
+    [[ -z "$X3D_MODE" ]] || in_list "$X3D_MODE" "${X3D_MODE_VALUES[@]}" || \
+        die "X3D_MODE must be empty (leave the X3D preference untouched), cache or frequency (got '$X3D_MODE')."
+
     valid_description "$PROFILE_DESCRIPTION" || \
         die "DESCRIPTION must be one line with no control characters (tab, newline, carriage return)."
 }
@@ -588,13 +824,85 @@ atomic_write() {
     TMP_WRITE=""
 }
 
+# Writes ACTIVE_PROFILE=NAME and keeps AC_PROFILE, BATTERY_PROFILE, REAPPLY_ON and
+# BATTERY_CONSERVATION, in that order, except the KEYs named after NAME, which are cleared.
+# A file that does not parse is still rewritten, so select stays the repair path, keeping
+# each optional key whose own first line is valid. AC_PROFILE and BATTERY_PROFILE are left
+# set to what was kept.
 write_global_config() {
-    local name="$1"
+    local name="$1" old reapply="" conservation="" content error="" key value
+    shift
     ensure_config_dirs
     valid_profile_name "$name" || die "Invalid profile name '$name'."
-    atomic_write 0644 "$CONFIG_FILE" \
-        "$(printf '# Active profile selected by legion-powerctl\nACTIVE_PROFILE=%s\n' "$name")"$'\n' || \
-        die "Could not write $CONFIG_FILE."
+    if regular_file "$CONFIG_FILE" && ! error="$( (load_global_config) 2>&1 >/dev/null )"; then
+        error="${error#"${C_RED}ERROR:${C_RESET} "}"
+        error="${error%%$'\n'*}"
+    else
+        error=""
+    fi
+    if old="$(config_reapply_value)" && ! reapply="$(reapply_list "$old")"; then
+        reapply=""
+        warn "Dropped the invalid REAPPLY_ON value '$old' from $CONFIG_FILE; reapply after firmware events is off."
+    fi
+    if old="$(config_first_value BATTERY_CONSERVATION)" && [[ -n "$old" ]]; then
+        if in_list "$old" "${BATTERY_CONSERVATION_VALUES[@]}"; then
+            conservation="$old"
+        else
+            warn "Dropped the invalid BATTERY_CONSERVATION value '$old' from $CONFIG_FILE; the battery charge mode is left as the firmware has it."
+        fi
+    fi
+    content="$(printf '# Active profile selected by legion-powerctl\nACTIVE_PROFILE=%s\n' "$name")"$'\n'
+    for key in AC_PROFILE BATTERY_PROFILE; do
+        value=""
+        if ! in_list "$key" "$@" && value="$(config_first_value "$key")" && ! valid_profile_name "$value"; then
+            value=""
+        fi
+        printf -v "$key" '%s' "$value"
+        [[ -z "$value" ]] || content+="$key=$value"$'\n'
+    done
+    [[ -z "$reapply" ]] || content+="REAPPLY_ON=$reapply"$'\n'
+    [[ -z "$conservation" ]] || content+="BATTERY_CONSERVATION=$conservation"$'\n'
+    [[ -z "$error" ]] || \
+        warn "$CONFIG_FILE could not be read, so only ACTIVE_PROFILE and the valid optional keys were kept: $error"
+    atomic_write 0644 "$CONFIG_FILE" "$content" || die "Could not write $CONFIG_FILE."
+}
+
+# Sets KEY to VALUE as the last line, or removes it when VALUE is empty, keeping every
+# other line as it was. With no config.conf, an empty VALUE creates nothing, and the new
+# one boots balanced, as an absent one does.
+write_config_key() {
+    local key="$1" value="$2" raw line content=""
+    ensure_config_dirs
+    refuse_unsafe_file "$CONFIG_FILE"
+    if [[ ! -e "$CONFIG_FILE" ]]; then
+        [[ -n "$value" ]] || return 0
+        content="$(printf '# Active profile selected by legion-powerctl\nACTIVE_PROFILE=balanced\n')"$'\n'
+    else
+        while IFS= read -r raw || [[ -n "$raw" ]]; do
+            line="$(trim "$raw")"
+            [[ "$line" == *=* && "$(trim "${line%%=*}")" == "$key" ]] && continue
+            content+="$raw"$'\n'
+        done < "$CONFIG_FILE"
+    fi
+    [[ -z "$value" ]] || content+="$key=$value"$'\n'
+    atomic_write 0644 "$CONFIG_FILE" "$content" || die "Could not write $CONFIG_FILE."
+}
+
+write_reapply_config() {
+    write_config_key REAPPLY_ON "$1"
+}
+
+# Removes the lines that set KEY..., keeping every other line as it was, so a config.conf
+# that sets no ACTIVE_PROFILE does not gain one.
+clear_config_keys() {
+    local raw line content=""
+    refuse_unsafe_file "$CONFIG_FILE"
+    while IFS= read -r raw || [[ -n "$raw" ]]; do
+        line="$(trim "$raw")"
+        [[ "$line" == *=* ]] && in_list "$(trim "${line%%=*}")" "$@" && continue
+        content+="$raw"$'\n'
+    done < "$CONFIG_FILE"
+    atomic_write 0644 "$CONFIG_FILE" "$content" || die "Could not write $CONFIG_FILE."
 }
 
 write_profile() {
@@ -621,6 +929,9 @@ print_profile() {
     local name="$1"
     load_profile "$name"
     validate_profile "$name"
+    local gpu_power="untouched" gpu_clock="untouched"
+    [[ -z "$GPU_POWER_LIMIT" ]] || gpu_power="$GPU_POWER_LIMIT W"
+    [[ -z "$GPU_CLOCK_MAX" ]] || gpu_clock="$GPU_CLOCK_MAX MHz"
     cat <<EOF_PROFILE
 Profile:         $name
 Description:     ${PROFILE_DESCRIPTION:-none}
@@ -633,6 +944,9 @@ Minimum freq:    $MIN_FREQ_MHZ
 Maximum freq:    $MAX_FREQ_MHZ
 Boost:           $BOOST
 EPP:             $EPP
+GPU power limit: $gpu_power
+GPU clock max:   $gpu_clock
+X3D mode:        ${X3D_MODE:-untouched}
 EOF_PROFILE
 }
 
@@ -956,10 +1270,16 @@ verify_ryzenadj_limits() {
     return 4
 }
 
+# join_with SEPARATOR ITEM...
+join_with() {
+    local separator="$1" joined
+    shift
+    joined="$(printf "%s$separator" "$@")"
+    printf '%s' "${joined%"$separator"}"
+}
+
 join_list() {
-    local joined
-    joined="$(printf '%s, ' "$@")"
-    printf '%s' "${joined%, }"
+    join_with ', ' "$@"
 }
 
 # The firmware's own SMU limits, recorded once so a tuning run has a denominator and a
@@ -1173,11 +1493,18 @@ write_state() {
     local profile="$1" dry_run="$2" result="${3:-ok}" key
     [[ "$dry_run" == "1" ]] && return 0
     mkdir -p "$STATE_DIR" 2>/dev/null || return 0
+    bios_probe
     atomic_write 0644 "$STATE_DIR/last-apply.env" "$(
         printf 'PROFILE=%s\n' "$profile"
         printf 'RESULT=%s\n' "$result"
         printf 'VERIFIED=%s\n' "${RYZENADJ_VERIFIED:-unknown}"
         printf 'BOOST_APPLIED=%s\n' "${BOOST_APPLIED:-unchanged}"
+        printf 'GPU_POWER_APPLIED=%s\n' "${GPU_POWER_APPLIED:-unchanged}"
+        printf 'GPU_CLOCK_APPLIED=%s\n' "${GPU_CLOCK_APPLIED:-unchanged}"
+        printf 'X3D_MODE_APPLIED=%s\n' "${X3D_MODE_APPLIED:-unchanged}"
+        printf 'TRIGGER=%s\n' "$APPLY_TRIGGER"
+        printf 'BIOS_VERSION=%s\n' "$PF_BIOS_VERSION"
+        printf 'BIOS_DATE=%s\n' "$PF_BIOS_DATE"
         for key in "${PROFILE_KEYS[@]}"; do
             printf '%s=%s\n' "$key" "${!key}"
         done
@@ -1185,12 +1512,20 @@ write_state() {
     )"$'\n'
 }
 
+APPLY_TRIGGER=manual
+APPLY_EVENT=""
 cmd_apply() {
-    local profile="" dry_run="$DRY_RUN_DEFAULT" boot=0
+    local profile="" dry_run="$DRY_RUN_DEFAULT" boot=0 event=""
     while (( $# > 0 )); do
         case "$1" in
             --dry-run) dry_run=1 ;;
             --boot) boot=1 ;;
+            --event)
+                [[ $# -ge 2 && -n "$2" && "$2" != -* ]] || die "--event needs a value: resume or ac."
+                in_list "$2" "${REAPPLY_EVENTS[@]}" || die "Unknown event '$2'; use resume or ac."
+                event="$2"
+                shift
+                ;;
             -h|--help) usage; return 0 ;;
             --*) die "Unknown apply option: $1" ;;
             *)
@@ -1200,12 +1535,44 @@ cmd_apply() {
         esac
         shift
     done
+    if [[ -n "$event" ]]; then
+        [[ -z "$profile" ]] || die "apply --event applies the boot profile and takes no PROFILE."
+        (( boot == 0 )) || die "Use either --boot or --event, not both."
+    fi
 
     [[ "$dry_run" == "1" ]] || require_root
 
-    local fallback_reason=""
+    if [[ -n "$event" ]]; then
+        reapply_event_allowed "$event" || return 0
+        APPLY_TRIGGER="$event" APPLY_EVENT="$event"
+        if [[ "$dry_run" != 1 ]]; then
+            is_uint "$EVENT_LOCK_WAIT_S" || \
+                die "LEGION_POWERCTL_EVENT_LOCK_WAIT_S must be whole seconds (got '$EVENT_LOCK_WAIT_S')."
+            LOCK_WAIT_S="$EVENT_LOCK_WAIT_S" LOCK_WAIT_EVENT="$event"
+            # A select, disable or opt-out may have finished while this waited, so the
+            # gate and the boot profile are read again under the lock.
+            acquire_mutation_lock
+            reapply_event_allowed "$event" || return 0
+        fi
+    elif (( boot == 1 )); then
+        APPLY_TRIGGER=boot
+    fi
+
+    local fallback_reason="" source_problem="" from_config=0
     if [[ -z "$profile" ]]; then
+        from_config=1
         load_global_config
+        resolve_boot_profile
+        if [[ "$BOOT_KEY" != ACTIVE_PROFILE ]] && ! source_problem="$(boot_profile_problem "$BOOT_PROFILE")"; then
+            profile="$BOOT_PROFILE"
+            if [[ "$BOOT_SOURCE" == ac ]]; then
+                info "On AC power: applying AC_PROFILE '$profile'."
+            else
+                info "On battery: applying BATTERY_PROFILE '$profile'."
+            fi
+        fi
+    fi
+    if [[ -z "$profile" ]]; then
         profile="$ACTIVE_PROFILE"
         if [[ -e "$CONFIG_FILE" && "$CONFIG_NAMES_PROFILE" == 0 ]]; then
             fallback_reason="$CONFIG_FILE sets no ACTIVE_PROFILE"
@@ -1215,15 +1582,54 @@ cmd_apply() {
             warn "$fallback_reason, which cannot boot; applying 'balanced' so the limits are still held."
             profile=balanced
         fi
+        announce_boot_source "$profile" "$source_problem"
     fi
 
     [[ "$profile" != powerbench-* || "${APPLY_SCRATCH_OK:-0}" == 1 ]] || \
         die "'$profile' is a legion-powerbench scratch profile; only legion-powerbench applies it, through configure --apply."
+    (( from_config == 0 )) || apply_battery_conservation "$dry_run"
     load_profile "$profile"
     validate_profile "$profile"
     apply_loaded_profile "$profile" "$dry_run" "$boot"
+    [[ -z "$source_problem" ]] || \
+        die "$BOOT_KEY '$BOOT_PROFILE' in $CONFIG_FILE $source_problem, so '$profile' was applied as a fallback. Fix or remove it with 'sudoedit $CONFIG_FILE'."
     [[ -z "$fallback_reason" ]] || \
         die "$fallback_reason, so 'balanced' was applied as a fallback. Choose the boot profile with 'sudo legion-powerctl select PROFILE'."
+}
+
+# Says which profile an apply without a PROFILE took and why, only when config.conf names
+# AC_PROFILE or BATTERY_PROFILE. PROFILE is what ACTIVE_PROFILE resolved to.
+announce_boot_source() {
+    local profile="$1" problem="$2" where key
+    [[ -n "$AC_PROFILE$BATTERY_PROFILE" ]] || return 0
+    if [[ -n "$problem" ]]; then
+        warn "$BOOT_KEY '$BOOT_PROFILE' $problem; applying ACTIVE_PROFILE '$profile' instead."
+    elif [[ "$BOOT_SOURCE" == unknown ]]; then
+        warn "Could not tell AC from battery under $POWER_SUPPLY_ROOT; applying ACTIVE_PROFILE '$profile'."
+    else
+        where="On AC power" key=AC_PROFILE
+        [[ "$BOOT_SOURCE" == ac ]] || where="On battery" key=BATTERY_PROFILE
+        info "$where: no $key set, applying ACTIVE_PROFILE '$profile'."
+    fi
+}
+
+# An event reapplies only what the owner opted into, and only while the boot service is
+# enabled, so a disabled or masked boot unit also stops every event.
+reapply_event_allowed() {
+    local event="$1" systemctl_bin state=""
+    load_global_config
+    if ! reapply_names "$REAPPLY_ON" "$event"; then
+        info "Reapply after $event is off: REAPPLY_ON in $CONFIG_FILE does not name it. Nothing was applied."
+        return 1
+    fi
+    systemctl_bin="$(resolve_systemctl)"
+    if [[ -n "$systemctl_bin" && -x "$systemctl_bin" ]]; then
+        state="$(run_unlocked "$systemctl_bin" is-enabled "$SERVICE_NAME" 2>/dev/null || true)"
+        nv_first_line state "$state"
+    fi
+    [[ "$state" != enabled ]] || return 0
+    info "Reapply after $event skipped: $SERVICE_NAME is ${state:-unknown}, not enabled. Nothing was applied."
+    return 1
 }
 
 record_failed_apply() {
@@ -1252,7 +1658,11 @@ apply_loaded_profile() {
             die "Could not record in $STATE_DIR that this boot is about to write SMU limits. No power settings were changed."
     fi
 
-    (( boot == 1 )) && info "Boot apply: profile '$profile'"
+    if (( boot == 1 )); then
+        info "Boot apply: profile '$profile'"
+    elif [[ -n "$APPLY_EVENT" ]]; then
+        info "Reapply after $APPLY_EVENT: profile '$profile'"
+    fi
     if [[ "$dry_run" != "1" ]]; then
         APPLY_IN_PROGRESS_PROFILE="$profile"
         trap 'record_failed_apply "$?"' EXIT
@@ -1261,11 +1671,17 @@ apply_loaded_profile() {
     fi
     RYZENADJ_DRIFT=""
     RYZENADJ_VERIFIED=unknown
+    GPU_PROBLEMS=""
+    GPU_POWER_APPLIED=unchanged
+    GPU_CLOCK_APPLIED=unchanged
+    X3D_MODE_APPLIED=unchanged
     apply_power_profile "$dry_run"
     apply_ryzenadj "$dry_run"
     apply_boost "$dry_run"
     apply_frequency_limits "$dry_run"
     apply_epp "$dry_run"
+    apply_x3d "$dry_run" "$profile"
+    apply_gpu "$dry_run" "$profile"
     if [[ "$recovery" == 1 ]]; then
         local -a incomplete=()
         [[ "$POWER_PROFILE_APPLIED" == yes ]] || incomplete+=("balanced platform policy")
@@ -1282,9 +1698,9 @@ apply_loaded_profile() {
         success "Dry run complete; profile '$profile' was not applied."
         return 0
     fi
-    if [[ -n "$RYZENADJ_DRIFT" ]]; then
+    if [[ -n "$RYZENADJ_DRIFT" || -n "$GPU_PROBLEMS" ]]; then
         write_state "$profile" 0 partial
-        die "Profile '$profile' was not fully applied: $RYZENADJ_DRIFT. Run 'legion-powerctl doctor'."
+        die "Profile '$profile' was not fully applied: ${RYZENADJ_DRIFT}${RYZENADJ_DRIFT:+${GPU_PROBLEMS:+; }}${GPU_PROBLEMS}. Run 'legion-powerctl doctor'."
     fi
     write_state "$profile" 0 ok
     success "Profile '$profile' applied successfully."
@@ -1351,6 +1767,12 @@ cmd_repair() {
     [[ ! -e "$path" || -f "$path" ]] || die "The profile is not a regular file: $path"
 
     info "Repair plan: balanced mode, ${STAPM_W}/${SLOW_W}/${FAST_W} W, ${TEMP_C} C, boost on, stock frequencies, balance_performance EPP."
+    if gpu_record_read && [[ -n "$GR_POWER$GR_CLOCK" ]]; then
+        info "Repair plan: NVIDIA GPU limits this tool set are restored to the driver defaults."
+    fi
+    if x3d_record_read && [[ -n "$XR_MODE" ]]; then
+        info "Repair plan: the X3D mode this tool set is restored to $XR_PRIOR."
+    fi
     if (( unload == 1 )); then
         info "Repair plan: unload the incomplete ryzen_smu module, then disable its automatic loading after a successful apply."
     elif (( recover_smu == 1 )); then
@@ -1367,7 +1789,8 @@ cmd_repair() {
     mkdir -p "$LIB_DIR/backups"
     chmod 0700 "$LIB_DIR/backups"
     backup="$(mktemp -d "$LIB_DIR/backups/repair-XXXXXXXX")"
-    for file in "$path" "$CONFIG_FILE" "$STATE_DIR/last-apply.env" "$MODULES_LOAD_CONF" "$SMU_BLACKLIST_FILE"; do
+    for file in "$path" "$CONFIG_FILE" "$STATE_DIR/last-apply.env" "$STATE_DIR/gpu-limits.env" \
+            "$STATE_DIR/x3d-mode.env" "$MODULES_LOAD_CONF" "$SMU_BLACKLIST_FILE"; do
         [[ -f "$file" ]] || continue
         cp -p -- "$file" "$backup/${file##*/}"
     done
@@ -1443,7 +1866,10 @@ cmd_configure() {
     (( apply_now == 0 && select_profile == 0 )) || acquire_mutation_lock
     write_profile "$name"
     (( apply_now == 0 )) || APPLY_SCRATCH_OK=1 cmd_apply "$name"
-    (( select_profile == 0 )) || commit_boot_profile "$name" "Selected '$name' as the active boot profile."
+    if (( select_profile == 1 )); then
+        commit_boot_profile "$name" "Selected '$name' as the active boot profile."
+        boot_source_notes
+    fi
 }
 
 prompt_value() {
@@ -1552,15 +1978,24 @@ cmd_select() {
     validate_profile "$name"
     (( apply_now == 0 )) || cmd_apply "$name"
     commit_boot_profile "$name" "Selected '$name' as the active boot profile."
+    boot_source_notes
 }
 
+# commit_boot_profile NAME MESSAGE [KEY...]: KEYs are config keys write_global_config clears.
 commit_boot_profile() {
     local name="$1" message="$2"
+    shift 2
     refuse_scratch_boot_profile "$name"
     acquire_mutation_lock
     require_profile_still_exists "$name"
-    write_global_config "$name"
+    write_global_config "$name" "$@"
     success "$message"
+}
+
+# After a select, the per-source keys config.conf still applies instead of ACTIVE_PROFILE.
+boot_source_notes() {
+    [[ -z "$AC_PROFILE" ]] || info "AC_PROFILE '$AC_PROFILE' still applies on AC power."
+    [[ -z "$BATTERY_PROFILE" ]] || info "BATTERY_PROFILE '$BATTERY_PROFILE' still applies on battery."
 }
 
 require_profile_still_exists() {
@@ -1616,6 +2051,10 @@ cmd_delete() {
     acquire_mutation_lock
     [[ -e "$path" || -L "$path" ]] || die "Profile '$name' does not exist."
     load_global_config
+    local key boot_now="$ACTIVE_PROFILE"
+    local -a cleared=()
+    [[ "$name" != "$AC_PROFILE" ]] || cleared+=(AC_PROFILE)
+    [[ "$name" != "$BATTERY_PROFILE" ]] || cleared+=(BATTERY_PROFILE)
     if [[ "$name" == "$ACTIVE_PROFILE" ]]; then
         (( force == 1 )) || die "'$name' is the active boot profile. Select another profile first or use --force."
         [[ "$name" != balanced ]] || \
@@ -1623,10 +2062,1710 @@ cmd_delete() {
         if ! (load_profile balanced && validate_profile balanced) >/dev/null 2>&1; then
             die "'$name' is the active boot profile and 'balanced' is missing or invalid, so boot would have nothing to apply. Select another profile first."
         fi
-        commit_boot_profile balanced "'$name' was the boot profile; boot now uses 'balanced'."
+        boot_now=balanced
     fi
+    for key in "${cleared[@]}"; do
+        (( force == 1 )) || die "'$name' is the $key in $CONFIG_FILE. Remove it there first or use --force."
+    done
+    if [[ "$name" == "$ACTIVE_PROFILE" ]]; then
+        commit_boot_profile balanced "'$name' was the boot profile; boot now uses 'balanced'." "${cleared[@]}"
+    elif (( ${#cleared[@]} > 0 && CONFIG_NAMES_PROFILE == 1 )); then
+        write_global_config "$ACTIVE_PROFILE" "${cleared[@]}"
+    elif (( ${#cleared[@]} > 0 )); then
+        clear_config_keys "${cleared[@]}"
+    fi
+    for key in "${cleared[@]}"; do
+        if [[ "$key" == AC_PROFILE ]]; then
+            info "'$name' was the AC_PROFILE; on AC power, boot now uses ACTIVE_PROFILE '$boot_now'."
+        else
+            info "'$name' was the BATTERY_PROFILE; on battery, boot now uses ACTIVE_PROFILE '$boot_now'."
+        fi
+    done
     rm -f "$path"
     success "Deleted profile '$name'."
+}
+
+# The NVIDIA dGPU, read only. Reading sysfs vendor, class and power/runtime_status never
+# resumes a suspended dGPU, but nvidia-smi does, so status only runs it on an awake one.
+readonly -a NVIDIA_SMI_DIRS=(/usr/bin /usr/local/bin)
+readonly NVIDIA_QUERY_FIELDS=pci.bus_id,driver_version,persistence_mode,power.management,power.draw,power.limit,enforced.power.limit,power.default_limit,power.min_limit,power.max_limit,clocks.gr,clocks.max.gr,temperature.gpu,utilization.gpu,name
+readonly -a NVIDIA_UNITS=(nvidia-powerd nvidia-persistenced)
+
+# shellcheck disable=SC2034
+nv_reset() {
+    NV_BDF="" NV_STATE="" NV_DETAIL="" NV_RUNTIME_STATUS="" NV_RUNTIME_PRESENT=0 NV_WOKE=""
+    NV_SMI="" NV_BUS_RAW="" NV_ROWS=0 NV_DRIVER="" NV_NAME="" NV_PERSISTENCE=""
+    NV_POWER_MANAGEMENT="" NV_DRAW_W="" NV_LIMIT_W="" NV_ENFORCED_W="" NV_DEFAULT_W=""
+    NV_MIN_W="" NV_MAX_W="" NV_CLOCK_MHZ="" NV_MAX_CLOCK_MHZ="" NV_TEMP_C="" NV_UTIL_PCT=""
+    NV_POWER_CONTROL="" NV_CLOCK_CONTROL="" NV_MODE="" NV_PANEL_VENDOR="" NV_PANEL_BDF=""
+    NV_SUPPORTED_MIN_MHZ="" NV_SUPPORTED_MAX_MHZ="" NV_SUPPORTED_RC="" NV_QUERY_RC=""
+    DRM_CARDS=() DRM_CARD_VENDOR=() DRM_CARD_BDF=()
+    DRM_OUT_CARD=() DRM_OUT_NAME=() DRM_OUT_STATUS=()
+}
+declare -A DRM_CARD_VENDOR=() DRM_CARD_BDF=()
+nv_reset
+
+nv_clean() {
+    local LC_ALL=C _nv_value="$2"
+    _nv_value="${_nv_value//[[:cntrl:]]/}"
+    _nv_value="${_nv_value#"${_nv_value%%[![:space:]]*}"}"
+    _nv_value="${_nv_value%"${_nv_value##*[![:space:]]}"}"
+    printf -v "$1" '%s' "$_nv_value"
+}
+
+nv_read_file() {
+    local _nv_line=""
+    [[ -r "$2" ]] && { IFS= read -r _nv_line || true; } 2>/dev/null < "$2"
+    nv_clean "$1" "$_nv_line"
+}
+
+nv_first_line() {
+    local LC_ALL=C _nv_line _nv_first=""
+    while IFS= read -r _nv_line; do
+        nv_clean _nv_first "$_nv_line"
+        [[ -z "$_nv_first" ]] || break
+    done <<<"$2"
+    printf -v "$1" '%s' "${_nv_first:0:200}"
+}
+
+nv_milli() {
+    local _nv_int="${2%%.*}" _nv_frac=""
+    [[ "$2" != *.* ]] || _nv_frac="${2#*.}"
+    _nv_frac="${_nv_frac}000"
+    printf -v "$1" '%s' "$(( 10#$_nv_int * 1000 + 10#${_nv_frac:0:3} ))"
+}
+
+# A cell is a number only in the form and range a GPU can report; [N/A], [Not Supported]
+# and bogus readings such as 749.67 W are left empty, never 0. No leading zeros, so the
+# value stays a valid JSON number when printed as nvidia-smi printed it.
+nv_watts() {
+    local _nv_milli=0
+    printf -v "$1" '%s' ""
+    [[ "$2" =~ ^(0|[1-9][0-9]{0,3})(\.[0-9]{1,3})?$ ]] || return 0
+    nv_milli _nv_milli "$2"
+    (( _nv_milli <= 400000 )) || return 0
+    [[ "$3" == draw ]] || (( _nv_milli > 0 )) || return 0
+    printf -v "$1" '%s' "$2"
+}
+
+nv_mhz() {
+    printf -v "$1" '%s' ""
+    [[ "$2" =~ ^[1-9][0-9]{0,4}$ ]] && (( $2 <= 10000 )) || return 0
+    printf -v "$1" '%s' "$2"
+}
+
+nv_version() {
+    printf -v "$1" '%s' ""
+    [[ "$2" =~ ^[0-9]{1,4}(\.[0-9]{1,4}){0,3}$ ]] || return 0
+    printf -v "$1" '%s' "$2"
+}
+
+nv_human() {
+    local value="$1"
+    if [[ -z "$value" ]]; then
+        printf 'unknown'
+        return 0
+    fi
+    if [[ "$value" == *.* ]]; then
+        value="${value%%+(0)}"
+        value="${value%.}"
+    fi
+    printf '%s' "$value"
+}
+
+nv_vendor_name() {
+    case "$1" in
+        0x1002) printf 'AMD' ;;
+        0x8086) printf 'Intel' ;;
+        0x10de) printf 'NVIDIA' ;;
+        *) printf 'vendor %s' "${1:-unknown}" ;;
+    esac
+}
+
+resolve_nvidia_smi() {
+    if [[ -n "${LEGION_POWERCTL_NVIDIA_SMI_BIN:-}" ]]; then
+        printf '%s' "$LEGION_POWERCTL_NVIDIA_SMI_BIN"
+        return
+    fi
+    local dir resolved
+    for dir in "${NVIDIA_SMI_DIRS[@]}"; do
+        [[ -f "$dir/nvidia-smi" ]] || continue
+        resolved="$(readlink -f -- "$dir/nvidia-smi" 2>/dev/null || true)"
+        if [[ -n "$resolved" ]] && trusted_executable "$resolved"; then
+            printf '%s' "$resolved"
+            return
+        fi
+    done
+}
+
+nvidia_smi_run() {
+    local seconds="$1" timeout_bin
+    shift
+    timeout_bin="$(resolve_system_command timeout)"
+    if [[ -n "$timeout_bin" && -x "$timeout_bin" ]]; then
+        run_unlocked "$timeout_bin" "$seconds" "$NV_SMI" "$@"
+    else
+        run_unlocked "$NV_SMI" "$@"
+    fi
+}
+
+# The one DRM walker: every card* entry once. A card directory gives its PCI vendor and
+# address. A connector gives its cached status, which a read never reprobes, so this never
+# wakes the dGPU. The first connected eDP connector whose card has a PCI vendor sets the
+# mode: NVIDIA there is discrete, anything else hybrid.
+nvidia_panel_mode() {
+    local LC_ALL=C entry name card status pci vendor panel=0
+    NV_MODE=unknown NV_PANEL_VENDOR="" NV_PANEL_BDF=""
+    DRM_CARDS=() DRM_CARD_VENDOR=() DRM_CARD_BDF=()
+    DRM_OUT_CARD=() DRM_OUT_NAME=() DRM_OUT_STATUS=()
+    for entry in "$DRM_ROOT"/card*; do
+        name="${entry##*/}"
+        card="${name%%-*}"
+        if [[ "$name" == "$card" ]]; then
+            [[ "$name" =~ ^card[0-9]{1,3}$ ]] || continue
+            DRM_CARDS+=("$card")
+            pci="$(readlink -f -- "$entry/device" 2>/dev/null || true)"
+            [[ -n "$pci" ]] || continue
+            nv_read_file vendor "$pci/vendor"
+            DRM_CARD_VENDOR[$card]="$vendor"
+            nv_clean "DRM_CARD_BDF[$card]" "${pci##*/}"
+            continue
+        fi
+        nv_read_file status "$entry/status"
+        if (( panel == 0 )) && [[ "$name" == *-eDP-* && "$status" == connected ]]; then
+            pci="$(readlink -f -- "$DRM_ROOT/$card/device" 2>/dev/null || true)"
+            vendor=""
+            [[ -z "$pci" ]] || nv_read_file vendor "$pci/vendor"
+            if [[ -n "$vendor" ]]; then
+                panel=1
+                NV_PANEL_VENDOR="$vendor"
+                nv_clean NV_PANEL_BDF "${pci##*/}"
+                NV_MODE=hybrid
+                [[ "$vendor" != 0x10de ]] || NV_MODE=discrete
+            fi
+        fi
+        [[ "$name" =~ ^card[0-9]{1,3}-[A-Za-z0-9-]{1,40}$ && "$name" != *-Writeback-* ]] || continue
+        case "$status" in
+            connected|disconnected) ;;
+            *) status=unknown ;;
+        esac
+        DRM_OUT_CARD+=("$card") DRM_OUT_NAME+=("${name#*-}") DRM_OUT_STATUS+=("$status")
+    done
+}
+
+# The connectors of the cards whose PCI address is the NVIDIA GPU's, as "NAME STATUS"
+# lines; nothing when there are none.
+nv_outputs() {
+    local i card
+    for i in "${!DRM_OUT_CARD[@]}"; do
+        card="${DRM_OUT_CARD[$i]}"
+        [[ -n "$NV_BDF" && "${DRM_CARD_BDF[$card]:-}" == "$NV_BDF" ]] || continue
+        printf '%s %s\n' "${DRM_OUT_NAME[$i]}" "${DRM_OUT_STATUS[$i]}"
+    done
+}
+
+nv_outputs_text() {
+    local list
+    list="$(nv_outputs)"
+    if [[ -z "$list" ]]; then
+        printf 'none'
+    else
+        printf '%s' "${list//$'\n'/, }"
+    fi
+}
+
+nv_outputs_json() {
+    local list line first=1
+    if [[ -z "$NV_STATE" ]]; then
+        printf 'null'
+        return 0
+    fi
+    list="$(nv_outputs)"
+    printf '['
+    while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
+        (( first == 1 )) || printf ','
+        first=0
+        printf '{"connector":"%s","status":"%s"}' "$(json_escape "${line% *}")" "${line##* }"
+    done <<<"$list"
+    printf ']'
+}
+
+# Every card that has connectors, and the NVIDIA card even without any, in DRM order.
+doctor_gpu_outputs_text() {
+    local card i list nv_found=0 label
+    local -a parts=()
+    for card in "${DRM_CARDS[@]}"; do
+        list=""
+        for i in "${!DRM_OUT_CARD[@]}"; do
+            [[ "${DRM_OUT_CARD[$i]}" == "$card" ]] || continue
+            list+="${list:+, }${DRM_OUT_NAME[$i]} ${DRM_OUT_STATUS[$i]}"
+        done
+        if [[ -n "$NV_BDF" && "${DRM_CARD_BDF[$card]:-}" == "$NV_BDF" ]]; then
+            nv_found=1
+            label=NVIDIA
+            [[ -n "$list" ]] || list="no display connectors (nvidia-drm without modeset, or none wired to it)"
+        else
+            [[ -n "$list" ]] || continue
+            label="$(nv_vendor_name "${DRM_CARD_VENDOR[$card]:-}")"
+        fi
+        parts+=("$label $card: $list")
+    done
+    (( nv_found == 1 )) || parts=("NVIDIA: no DRM card" "${parts[@]}")
+    printf '%s; last known states, read without waking the GPU' "$(join_with '; ' "${parts[@]}")"
+}
+
+# NV_TEMP_C and NV_UTIL_PCT are set but never read in this file, hence SC2034.
+# shellcheck disable=SC2034
+nvidia_take_row() {
+    local LC_ALL=C cell value min_milli max_milli
+    local -a cells=()
+    for cell in "$@"; do
+        nv_clean value "$cell"
+        cells+=("$value")
+    done
+    NV_BUS_RAW="${cells[0]}"
+    nv_version value "${cells[1]}"
+    NV_DRIVER="${value:-$NV_DRIVER}"
+    case "${cells[2]}" in
+        Enabled) NV_PERSISTENCE=enabled ;;
+        Disabled) NV_PERSISTENCE=disabled ;;
+    esac
+    NV_POWER_MANAGEMENT="${cells[3]}"
+    nv_watts NV_DRAW_W "${cells[4]}" draw
+    nv_watts NV_LIMIT_W "${cells[5]}" limit
+    nv_watts NV_ENFORCED_W "${cells[6]}" limit
+    nv_watts NV_DEFAULT_W "${cells[7]}" limit
+    nv_watts NV_MIN_W "${cells[8]}" limit
+    nv_watts NV_MAX_W "${cells[9]}" limit
+    nv_mhz NV_CLOCK_MHZ "${cells[10]}"
+    nv_mhz NV_MAX_CLOCK_MHZ "${cells[11]}"
+    if [[ "${cells[12]}" =~ ^[0-9]{1,3}$ ]]; then NV_TEMP_C="${cells[12]}"; fi
+    if [[ "${cells[13]}" =~ ^[0-9]{1,3}$ ]]; then NV_UTIL_PCT="${cells[13]}"; fi
+    NV_NAME="${cells[14]}"
+    [[ "$NV_NAME" != \[*\] ]] || NV_NAME=""
+
+    # No query field says whether -pl or -lgc will be accepted, so a control is only ever
+    # ruled out by the driver's own fields; anything else stays untested until a write.
+    NV_POWER_CONTROL=not_supported
+    if [[ "$NV_POWER_MANAGEMENT" == Supported && -n "$NV_MIN_W" && -n "$NV_MAX_W" ]]; then
+        nv_milli min_milli "$NV_MIN_W"
+        nv_milli max_milli "$NV_MAX_W"
+        (( min_milli >= max_milli )) || NV_POWER_CONTROL=untested
+    fi
+    NV_CLOCK_CONTROL=not_supported
+    [[ -z "$NV_MAX_CLOCK_MHZ" ]] || NV_CLOCK_CONTROL=untested
+}
+
+# Sets the NV_* globals for the first NVIDIA display device on the PCI bus. WAKE=1 lets
+# nvidia-smi resume a suspended dGPU (doctor); WAKE=0 reports it asleep instead.
+nvidia_probe() {
+    local LC_ALL=C wake="${1:-0}" dev nv_dev="" vendor class line rest bus out rc=0 matched=0 i
+    local -a cells=()
+    nv_reset
+    for dev in "$PCI_ROOT"/*; do
+        nv_read_file vendor "$dev/vendor"
+        nv_read_file class "$dev/class"
+        if [[ "$vendor" == 0x10de && "$class" == 0x03* ]]; then
+            nv_dev="$dev"
+            break
+        fi
+    done
+    [[ -n "$nv_dev" ]] || return 0
+    nv_clean NV_BDF "${nv_dev##*/}"
+    if [[ -e "$nv_dev/power/runtime_status" ]]; then
+        NV_RUNTIME_PRESENT=1
+        nv_read_file NV_RUNTIME_STATUS "$nv_dev/power/runtime_status"
+    fi
+    nvidia_panel_mode
+    nv_read_file line "$MODULES_ROOT/nvidia/version"
+    nv_version NV_DRIVER "$line"
+
+    if [[ ! -e "$MODULES_ROOT/nvidia" ]]; then
+        NV_STATE=no_driver
+        return 0
+    fi
+    NV_SMI="$(resolve_nvidia_smi)"
+    if [[ -z "$NV_SMI" || ! -x "$NV_SMI" ]]; then
+        NV_STATE=no_nvidia_smi
+        return 0
+    fi
+    if (( NV_RUNTIME_PRESENT == 1 )) && [[ "$NV_RUNTIME_STATUS" != active && "$NV_RUNTIME_STATUS" != unsupported ]]; then
+        if [[ "$wake" != 1 ]]; then
+            NV_STATE=asleep
+            return 0
+        fi
+        NV_WOKE="${NV_RUNTIME_STATUS:-unknown}"
+    fi
+
+    out="$(nvidia_smi_run 5 "--query-gpu=$NVIDIA_QUERY_FIELDS" --format=csv,noheader,nounits 2>&1)" || rc=$?
+    NV_QUERY_RC="$rc"
+    if (( rc != 0 )); then
+        NV_STATE=unreadable
+        if (( rc == 124 )); then
+            NV_DETAIL="nvidia-smi did not answer within 5 s"
+        else
+            nv_first_line NV_DETAIL "$out"
+            NV_DETAIL="${NV_DETAIL:-nvidia-smi exited $rc}"
+        fi
+        return 0
+    fi
+    # name is the last field, so a comma inside it cannot shift the columns before it.
+    while IFS= read -r line; do
+        rest="$line"
+        cells=()
+        for (( i = 0; i < 14; i++ )); do
+            [[ "$rest" == *,* ]] || continue 2
+            cells+=("${rest%%,*}")
+            rest="${rest#*,}"
+        done
+        cells+=("$rest")
+        NV_ROWS=$(( NV_ROWS + 1 ))
+        nv_clean bus "${cells[0]}"
+        bus="${bus,,}"
+        (( matched == 0 && ${#bus} >= 12 )) && [[ "${bus: -12}" == "$NV_BDF" ]] || continue
+        matched=1
+        nvidia_take_row "${cells[@]}"
+    done <<<"$out"
+    if (( matched == 0 )); then
+        NV_STATE=unreadable
+        NV_DETAIL="nvidia-smi does not list $NV_BDF"
+        return 0
+    fi
+    NV_STATE=active
+}
+
+nvidia_supported_clocks() {
+    local LC_ALL=C out line value rc=0
+    NV_SUPPORTED_MIN_MHZ="" NV_SUPPORTED_MAX_MHZ=""
+    out="$(nvidia_smi_run 5 --query-supported-clocks=graphics --format=csv,noheader,nounits 2>&1)" || rc=$?
+    NV_SUPPORTED_RC="$rc"
+    (( rc == 0 )) || return 0
+    while IFS= read -r line; do
+        nv_clean line "$line"
+        nv_mhz value "$line"
+        [[ -n "$value" ]] || continue
+        if [[ -z "$NV_SUPPORTED_MIN_MHZ" ]] || (( value < NV_SUPPORTED_MIN_MHZ )); then
+            NV_SUPPORTED_MIN_MHZ="$value"
+        fi
+        if [[ -z "$NV_SUPPORTED_MAX_MHZ" ]] || (( value > NV_SUPPORTED_MAX_MHZ )); then
+            NV_SUPPORTED_MAX_MHZ="$value"
+        fi
+    done <<<"$out"
+}
+
+# NVIDIA GPU limits. GPU_POWER_LIMIT and GPU_CLOCK_MAX reach the dGPU only through
+# nvidia-smi -pl and -lgc, inside the range the driver reports at apply time, never above
+# it. What this tool set lives in $STATE_DIR/gpu-limits.env, volatile like the driver
+# state it describes, so a later profile without the key undoes only that.
+valid_gpu_bus() {
+    local LC_ALL=C
+    [[ "$1" =~ ^[0-9A-Fa-f]{8}:[0-9A-Fa-f]{2}:[0-9A-Fa-f]{2}\.[0-7]$ ]]
+}
+
+# Sets GR_BUS, GR_POWER, GR_PRIOR, GR_CLOCK and GR_SET_AT from the record. Returns 0, with
+# them empty, when there is no record, and 1 when there is one this tool does not trust: a
+# symlink, not a regular file, unreadable, or a value of a shape it never writes.
+gpu_record_read() {
+    local LC_ALL=C file="$STATE_DIR/gpu-limits.env" records record value prior=""
+    local at_re='^[0-9A-Za-z :+.-]{1,64}$'
+    local -A got=()
+    GR_BUS="" GR_POWER="" GR_PRIOR="" GR_CLOCK="" GR_SET_AT=""
+    [[ -e "$file" || -L "$file" ]] || return 0
+    records="$(state_records "$file" "${GPU_RECORD_KEYS[@]}")" || return 1
+    while IFS= read -r record; do
+        [[ -z "$record" ]] || got[${record%%=*}]="${record#*=}"
+    done <<<"$records"
+    value="${got[POWER_LIMIT_W]:-}"
+    [[ -z "$value" ]] || { is_uint "$value" && (( value >= MIN_GPU_POWER_W && value <= MAX_GPU_POWER_W )); } || return 1
+    value="${got[CLOCK_MAX_MHZ]:-}"
+    [[ -z "$value" ]] || { is_uint "$value" && (( value >= MIN_GPU_CLOCK_MHZ && value <= MAX_GPU_CLOCK_MHZ )); } || return 1
+    [[ -n "${got[POWER_LIMIT_W]:-}${got[CLOCK_MAX_MHZ]:-}" ]] || return 1
+    valid_gpu_bus "${got[BUS_ID]:-}" || return 1
+    [[ "${got[SET_AT]:-}" =~ $at_re ]] || return 1
+    if [[ -n "${got[POWER_LIMIT_PRIOR_W]:-}" ]]; then
+        [[ -n "${got[POWER_LIMIT_W]:-}" ]] || return 1
+        nv_watts prior "${got[POWER_LIMIT_PRIOR_W]}" limit
+        [[ -n "$prior" ]] || return 1
+    fi
+    GR_BUS="${got[BUS_ID]}" GR_POWER="${got[POWER_LIMIT_W]:-}" GR_PRIOR="$prior"
+    GR_CLOCK="${got[CLOCK_MAX_MHZ]:-}" GR_SET_AT="${got[SET_AT]}"
+}
+
+# Writes the record from GR_*, or removes it once no limit this tool set is left. Fails
+# when the record could not be stored; "quiet" leaves the warning to the caller.
+gpu_record_write() {
+    local file="$STATE_DIR/gpu-limits.env" quiet="${1:-}"
+    if [[ -z "$GR_POWER$GR_CLOCK" ]]; then
+        [[ -e "$file" || -L "$file" ]] || return 0
+        if ! regular_file "$file"; then
+            warn "Could not remove $file: it is not a regular file, so status and later applies ignore it."
+        elif ! rm -f -- "$file"; then
+            warn "Could not remove $file; status may still show NVIDIA GPU limits this tool no longer holds."
+        fi
+        return 0
+    fi
+    atomic_write 0644 "$file" "$(
+        printf 'BUS_ID=%s\n' "$GR_BUS"
+        [[ -z "$GR_POWER" ]] || printf 'POWER_LIMIT_W=%s\n' "$GR_POWER"
+        [[ -z "$GR_POWER" || -z "$GR_PRIOR" ]] || printf 'POWER_LIMIT_PRIOR_W=%s\n' "$GR_PRIOR"
+        [[ -z "$GR_CLOCK" ]] || printf 'CLOCK_MAX_MHZ=%s\n' "$GR_CLOCK"
+        printf 'SET_AT=%s' "$GR_SET_AT"
+    )"$'\n' && return 0
+    [[ -n "$quiet" ]] || warn "Could not record the NVIDIA GPU limits in $file; a later apply cannot undo them."
+    return 1
+}
+
+# A key whose record could not be stored is never written: a later apply could not undo it.
+gpu_record_unwritable() {
+    warn "$1 was skipped: it could not be recorded in $STATE_DIR/gpu-limits.env, so a later apply could not undo it; the CPU limits still apply."
+}
+
+# "150 W power limit, 1800 MHz clock cap" from the record, naming only what it holds.
+gpu_set_summary() {
+    local clock_suffix="${1:-}" summary=""
+    [[ -z "$GR_POWER" ]] || summary="$GR_POWER W power limit"
+    [[ -z "$GR_CLOCK" ]] || summary+="${summary:+, }$GR_CLOCK MHz clock cap$clock_suffix"
+    printf '%s' "$summary"
+}
+
+gpu_set_keys() {
+    local keys=""
+    [[ -z "$GPU_POWER_LIMIT" ]] || keys="GPU_POWER_LIMIT"
+    [[ -z "$GPU_CLOCK_MAX" ]] || keys+="${keys:+ and }GPU_CLOCK_MAX"
+    printf '%s' "$keys"
+}
+
+gpu_unavailable_reason() {
+    case "$NV_STATE" in
+        active) ;;
+        '') printf 'no NVIDIA GPU on the PCI bus'; return 0 ;;
+        no_driver) printf 'the nvidia driver is not loaded'; return 0 ;;
+        no_nvidia_smi) printf 'no root-owned nvidia-smi in /usr/bin or /usr/local/bin'; return 0 ;;
+        unreadable)
+            if [[ "$NV_QUERY_RC" == 124 ]]; then
+                printf 'nvidia-smi did not answer within 5 s'
+            elif [[ -n "$NV_QUERY_RC" && "$NV_QUERY_RC" != 0 ]]; then
+                printf 'nvidia-smi could not query the GPU (exit %s)' "$NV_QUERY_RC"
+            else
+                printf '%s' "${NV_DETAIL:-nvidia-smi could not query the GPU}"
+            fi
+            return 0
+            ;;
+        *) printf 'the GPU state is %s' "$NV_STATE"; return 0 ;;
+    esac
+    if (( NV_ROWS != 1 )); then
+        printf 'nvidia-smi reports %s NVIDIA GPUs; GPU limits support one' "$NV_ROWS"
+    elif ! valid_gpu_bus "$NV_BUS_RAW"; then
+        printf 'nvidia-smi printed a bus id this tool does not accept'
+    fi
+}
+
+# The driver's verdict on one write. A refusal of the value is matched first because the
+# invalid clock pair message also says "is not supported".
+gpu_write_class() {
+    local out="$1" rc="$2"
+    case "$out" in
+        *"is not a valid power limit"*|*"Specified clock combination"*) printf 'refused'; return 0 ;;
+    esac
+    if [[ "$out" == *"not supported"* || "$rc" == 3 ]]; then
+        printf 'unsupported'
+    elif [[ "$rc" == 9 ]]; then
+        printf 'unavailable'
+    elif [[ "$rc" != 0 ]]; then
+        printf 'failed'
+    else
+        printf 'ok'
+    fi
+}
+
+gpu_power_range() {
+    printf '%s-%s W' "$(nv_human "$NV_MIN_W")" "$(nv_human "$NV_MAX_W")"
+}
+
+# Prints the problem and succeeds when W is outside the driver's power-limit range.
+gpu_power_range_problem() {
+    local want="$1" min_milli max_milli
+    nv_milli min_milli "$NV_MIN_W"
+    nv_milli max_milli "$NV_MAX_W"
+    (( want * 1000 < min_milli || want * 1000 > max_milli )) || return 1
+    printf "GPU_POWER_LIMIT=%s W is outside the driver's range %s for %s" \
+        "$want" "$(gpu_power_range)" "${NV_NAME:-the NVIDIA GPU}"
+}
+
+# Prints the problem and succeeds when MHz is outside the driver's graphics clock range.
+gpu_clock_range_problem() {
+    local want="$1"
+    (( want < NV_SUPPORTED_MIN_MHZ || want > NV_MAX_CLOCK_MHZ )) || return 1
+    printf "GPU_CLOCK_MAX=%s MHz is outside the driver's range %s-%s MHz for %s" \
+        "$want" "$NV_SUPPORTED_MIN_MHZ" "$NV_MAX_CLOCK_MHZ" "${NV_NAME:-the NVIDIA GPU}"
+}
+
+gpu_problem() {
+    GPU_PROBLEMS+="${GPU_PROBLEMS:+; }$1"
+    warn "$1"
+}
+
+gpu_read_power_limit() {
+    local out line value rc=0
+    out="$(nvidia_smi_run 5 -i "$NV_BUS_RAW" --query-gpu=power.limit --format=csv,noheader,nounits 2>&1)" || rc=$?
+    (( rc == 0 )) || return 0
+    nv_first_line line "$out"
+    nv_watts value "$line" limit
+    printf '%s' "$value"
+}
+
+gpu_now() {
+    date --iso-8601=seconds 2>/dev/null || date
+}
+
+gpu_set_power() {
+    local name="$1" want="$GPU_POWER_LIMIT" problem prior out got rc=0
+    local old_bus="$GR_BUS" old_power="$GR_POWER" old_prior="$GR_PRIOR" old_set_at="$GR_SET_AT"
+    if [[ -z "$NV_MIN_W" || -z "$NV_MAX_W" ]]; then
+        GPU_POWER_APPLIED=unsupported
+        warn "GPU_POWER_LIMIT=$want was skipped: the driver reports no power-limit range for this GPU; the CPU limits still apply."
+        return 0
+    fi
+    if problem="$(gpu_power_range_problem "$want")"; then
+        GPU_POWER_APPLIED=refused
+        gpu_problem "$problem"
+        return 0
+    fi
+    prior="$GR_PRIOR"
+    [[ -n "$GR_POWER" ]] || prior="$NV_LIMIT_W"
+    # Recorded before the write, so an apply interrupted while the driver holds the new
+    # limit still leaves it for the next apply to restore.
+    GR_BUS="$NV_BUS_RAW" GR_POWER="$want" GR_PRIOR="$prior" GR_SET_AT="$(gpu_now)"
+    if ! gpu_record_write quiet; then
+        GR_BUS="$old_bus" GR_POWER="$old_power" GR_PRIOR="$old_prior" GR_SET_AT="$old_set_at"
+        GPU_POWER_APPLIED=unavailable
+        gpu_record_unwritable "GPU_POWER_LIMIT=$want"
+        return 0
+    fi
+    out="$(nvidia_smi_run 10 -i "$NV_BUS_RAW" -pl "$want" 2>&1)" || rc=$?
+    case "$(gpu_write_class "$out" "$rc")" in
+        unsupported)
+            GPU_POWER_APPLIED=unsupported
+            warn "The NVIDIA driver does not allow changing the power limit on $name; GPU_POWER_LIMIT=$want was skipped and the CPU limits still apply."
+            ;;
+        unavailable)
+            GPU_POWER_APPLIED=unavailable
+            warn "GPU_POWER_LIMIT was skipped: nvidia-smi could not reach the nvidia driver (exit 9); the CPU limits still apply."
+            ;;
+        refused)
+            GPU_POWER_APPLIED=refused
+            gpu_problem "the driver rejected GPU_POWER_LIMIT=$want"
+            ;;
+        failed)
+            GPU_POWER_APPLIED=no
+            if (( rc == 124 )); then
+                gpu_problem "nvidia-smi did not answer within 10 s while setting GPU_POWER_LIMIT=$want"
+            else
+                gpu_problem "nvidia-smi could not set GPU_POWER_LIMIT=$want (exit $rc)"
+            fi
+            ;;
+        *)
+            got="$(gpu_read_power_limit)"
+            if [[ -n "$got" ]] && values_match "$got" "$want"; then
+                GPU_POWER_APPLIED=yes
+                info "NVIDIA GPU power limit: $want W (driver range $(gpu_power_range))"
+            elif [[ -n "$got" ]]; then
+                GPU_POWER_APPLIED=no
+                gpu_problem "GPU power limit wanted $want W, reads $(nv_human "$got") W"
+            else
+                GPU_POWER_APPLIED=no
+                gpu_problem "GPU power limit wanted $want W, but power.limit could not be read back"
+            fi
+            ;;
+    esac
+    case "$GPU_POWER_APPLIED" in
+        unsupported|unavailable|refused)
+            GR_BUS="$old_bus" GR_POWER="$old_power" GR_PRIOR="$old_prior" GR_SET_AT="$old_set_at"
+            gpu_record_write || true
+            ;;
+    esac
+}
+
+gpu_set_clock() {
+    local name="$1" want="$GPU_CLOCK_MAX" floor="$NV_SUPPORTED_MIN_MHZ" ceiling="$NV_MAX_CLOCK_MHZ" problem out rc=0
+    local old_bus="$GR_BUS" old_clock="$GR_CLOCK" old_set_at="$GR_SET_AT" reason
+    if [[ -n "$NV_SUPPORTED_RC" && "$NV_SUPPORTED_RC" != 0 ]]; then
+        GPU_CLOCK_APPLIED=unavailable
+        reason="nvidia-smi could not query the GPU (exit $NV_SUPPORTED_RC)"
+        [[ "$NV_SUPPORTED_RC" != 124 ]] || reason="nvidia-smi did not answer within 5 s"
+        warn "GPU_CLOCK_MAX was skipped: $reason; the CPU limits still apply."
+        return 0
+    fi
+    if [[ -z "$floor" || -z "$ceiling" ]]; then
+        GPU_CLOCK_APPLIED=unsupported
+        warn "GPU_CLOCK_MAX=$want was skipped: the driver reports no clock range for this GPU; the CPU limits still apply."
+        return 0
+    fi
+    if problem="$(gpu_clock_range_problem "$want")"; then
+        GPU_CLOCK_APPLIED=refused
+        gpu_problem "$problem"
+        return 0
+    fi
+    GR_BUS="$NV_BUS_RAW" GR_CLOCK="$want" GR_SET_AT="$(gpu_now)"
+    if ! gpu_record_write quiet; then
+        GR_BUS="$old_bus" GR_CLOCK="$old_clock" GR_SET_AT="$old_set_at"
+        GPU_CLOCK_APPLIED=unavailable
+        gpu_record_unwritable "GPU_CLOCK_MAX=$want"
+        return 0
+    fi
+    out="$(nvidia_smi_run 10 -i "$NV_BUS_RAW" -lgc "$floor,$want" 2>&1)" || rc=$?
+    case "$(gpu_write_class "$out" "$rc")" in
+        unsupported)
+            GPU_CLOCK_APPLIED=unsupported
+            warn "The NVIDIA driver does not allow locking the graphics clock on $name; GPU_CLOCK_MAX=$want was skipped and the CPU limits still apply."
+            ;;
+        unavailable)
+            GPU_CLOCK_APPLIED=unavailable
+            warn "GPU_CLOCK_MAX was skipped: nvidia-smi could not reach the nvidia driver (exit 9); the CPU limits still apply."
+            ;;
+        refused)
+            GPU_CLOCK_APPLIED=refused
+            gpu_problem "the driver rejected GPU_CLOCK_MAX=$want"
+            ;;
+        ok)
+            if grep -q 'GPU clocks set to' <<<"$out"; then
+                GPU_CLOCK_APPLIED=accepted
+                info "NVIDIA GPU clock cap: $want MHz (driver range $floor-$ceiling MHz)"
+            else
+                GPU_CLOCK_APPLIED=no
+                gpu_problem "nvidia-smi did not confirm the GPU clock cap"
+            fi
+            ;;
+        *)
+            GPU_CLOCK_APPLIED=no
+            gpu_problem "nvidia-smi did not confirm the GPU clock cap"
+            ;;
+    esac
+    case "$GPU_CLOCK_APPLIED" in
+        unsupported|unavailable|refused)
+            GR_BUS="$old_bus" GR_CLOCK="$old_clock" GR_SET_AT="$old_set_at"
+            gpu_record_write || true
+            ;;
+    esac
+}
+
+gpu_restore_failed() {
+    warn "Could not restore the NVIDIA GPU $1 this tool set; it stays until the next apply or a reboot."
+}
+
+gpu_restore_power() {
+    local default out got rc=0
+    GPU_POWER_APPLIED=restore_failed
+    if [[ -z "$NV_DEFAULT_W" ]]; then
+        gpu_restore_failed 'power limit'
+        return 0
+    fi
+    default="$(nv_human "$NV_DEFAULT_W")"
+    out="$(nvidia_smi_run 10 -i "$NV_BUS_RAW" -pl "$default" 2>&1)" || rc=$?
+    if [[ "$(gpu_write_class "$out" "$rc")" == ok ]]; then
+        got="$(gpu_read_power_limit)"
+        if [[ -n "$got" ]] && values_match "$got" "$default"; then
+            GPU_POWER_APPLIED=restored
+            info "NVIDIA GPU power limit restored to the driver default $default W."
+            GR_POWER="" GR_PRIOR=""
+            gpu_record_write || true
+            return 0
+        fi
+    fi
+    gpu_restore_failed 'power limit'
+}
+
+gpu_restore_clock() {
+    local out rc=0
+    out="$(nvidia_smi_run 10 -i "$NV_BUS_RAW" -rgc 2>&1)" || rc=$?
+    if [[ "$(gpu_write_class "$out" "$rc")" == ok ]]; then
+        GPU_CLOCK_APPLIED=restored
+        info "NVIDIA GPU clock cap removed."
+        GR_CLOCK=""
+        gpu_record_write || true
+        return 0
+    fi
+    GPU_CLOCK_APPLIED=restore_failed
+    gpu_restore_failed 'clock cap'
+}
+
+# The last step of an apply, after every CPU limit is in place. It never dies: a value the
+# driver refuses or that does not read back lands in GPU_PROBLEMS, and the apply ends
+# partial; an unsupported control or an unavailable GPU is a warning.
+apply_gpu() {
+    local dry_run="$1" profile="$2" power_restore=0 clock_restore=0 reason keys name
+    GPU_POWER_APPLIED=unchanged GPU_CLOCK_APPLIED=unchanged GPU_PROBLEMS=""
+    if ! gpu_record_read; then
+        warn "Ignoring $STATE_DIR/gpu-limits.env: it is a symlink, not a regular file or not in the form this tool writes, so no NVIDIA GPU limit is restored from it."
+    fi
+    # legion-powerbench ladders keep the GPU as the running profile set it.
+    if [[ "$profile" != powerbench-* ]]; then
+        [[ -n "$GPU_POWER_LIMIT" || -z "$GR_POWER" ]] || power_restore=1
+        [[ -n "$GPU_CLOCK_MAX" || -z "$GR_CLOCK" ]] || clock_restore=1
+    fi
+    [[ -n "$GPU_POWER_LIMIT$GPU_CLOCK_MAX" ]] || (( power_restore + clock_restore > 0 )) || return 0
+
+    if [[ "$dry_run" == 1 ]]; then
+        [[ -z "$GPU_POWER_LIMIT" ]] || \
+            printf 'DRY RUN: would set the NVIDIA GPU power limit to %s W after checking the driver range\n' "$GPU_POWER_LIMIT"
+        [[ -z "$GPU_CLOCK_MAX" ]] || \
+            printf 'DRY RUN: would set the NVIDIA GPU clock cap to %s MHz after checking the driver range\n' "$GPU_CLOCK_MAX"
+        (( power_restore == 0 )) || printf 'DRY RUN: would restore the NVIDIA GPU power limit this tool set\n'
+        (( clock_restore == 0 )) || printf 'DRY RUN: would restore the NVIDIA GPU clock cap this tool set\n'
+        return 0
+    fi
+
+    nvidia_probe 1
+    reason="$(gpu_unavailable_reason)"
+    if [[ -n "$reason" ]]; then
+        keys="$(gpu_set_keys)"
+        if [[ -n "$keys" ]]; then
+            [[ -z "$GPU_POWER_LIMIT" ]] || GPU_POWER_APPLIED=unavailable
+            [[ -z "$GPU_CLOCK_MAX" ]] || GPU_CLOCK_APPLIED=unavailable
+            if [[ "$keys" == *" and "* ]]; then
+                warn "$keys were skipped: $reason; the CPU limits still apply."
+            else
+                warn "$keys was skipped: $reason; the CPU limits still apply."
+            fi
+        fi
+        if (( power_restore == 1 )); then
+            GPU_POWER_APPLIED=restore_failed
+            gpu_restore_failed 'power limit'
+        fi
+        if (( clock_restore == 1 )); then
+            GPU_CLOCK_APPLIED=restore_failed
+            gpu_restore_failed 'clock cap'
+        fi
+        return 0
+    fi
+
+    name="${NV_NAME:-the NVIDIA GPU}"
+    [[ -z "$GPU_CLOCK_MAX" ]] || nvidia_supported_clocks
+    if [[ -n "$GPU_POWER_LIMIT" ]]; then
+        gpu_set_power "$name"
+    elif (( power_restore == 1 )); then
+        gpu_restore_power
+    fi
+    if [[ -n "$GPU_CLOCK_MAX" ]]; then
+        gpu_set_clock "$name"
+    elif (( clock_restore == 1 )); then
+        gpu_restore_clock
+    fi
+    return 0
+}
+
+gpu_set_json() {
+    if ! gpu_record_read || [[ -z "$GR_POWER$GR_CLOCK" ]]; then
+        printf 'null'
+        return 0
+    fi
+    printf '{"power_limit_w":%s,"clock_max_mhz":%s,"bus_id":"%s","set_at":"%s"}' \
+        "$(nv_json_number "$GR_POWER")" "$(nv_json_number "$GR_CLOCK")" \
+        "$(json_escape "$GR_BUS")" "$(json_escape "$GR_SET_AT")"
+}
+
+nv_json_number() {
+    if [[ -n "$1" ]]; then
+        printf '%s' "$1"
+    else
+        printf 'null'
+    fi
+}
+
+gpu_json() {
+    if [[ -z "$NV_STATE" ]]; then
+        printf 'null'
+        return 0
+    fi
+    printf '{"vendor":"nvidia","pci_bus_id":"%s","state":"%s","detail":%s' \
+        "$(json_escape "$NV_BDF")" "$NV_STATE" "$(json_string_or_null "$NV_DETAIL")"
+    printf ',"runtime_status":%s,"mode":"%s","driver_version":%s,"name":%s,"persistence_mode":%s' \
+        "$(json_string_or_null "$NV_RUNTIME_STATUS")" "$NV_MODE" \
+        "$(json_string_or_null "$NV_DRIVER")" "$(json_string_or_null "$NV_NAME")" \
+        "$(json_string_or_null "$NV_PERSISTENCE")"
+    printf ',"power_draw_w":%s,"power_limit_w":%s,"enforced_power_limit_w":%s' \
+        "$(nv_json_number "$NV_DRAW_W")" "$(nv_json_number "$NV_LIMIT_W")" \
+        "$(nv_json_number "$NV_ENFORCED_W")"
+    printf ',"default_power_limit_w":%s,"min_power_limit_w":%s,"max_power_limit_w":%s' \
+        "$(nv_json_number "$NV_DEFAULT_W")" "$(nv_json_number "$NV_MIN_W")" \
+        "$(nv_json_number "$NV_MAX_W")"
+    printf ',"graphics_clock_mhz":%s,"max_graphics_clock_mhz":%s' \
+        "$(nv_json_number "$NV_CLOCK_MHZ")" "$(nv_json_number "$NV_MAX_CLOCK_MHZ")"
+    printf ',"power_limit_control":%s,"clock_lock_control":%s}' \
+        "$(json_string_or_null "$NV_POWER_CONTROL")" "$(json_string_or_null "$NV_CLOCK_CONTROL")"
+}
+
+gpu_status_text() {
+    case "$NV_STATE" in
+        '') printf 'no NVIDIA GPU found' ;;
+        active)
+            printf '%s, %s W enforced (range %s-%s W), clocks up to %s MHz' "${NV_NAME:-unknown}" \
+                "$(nv_human "$NV_ENFORCED_W")" "$(nv_human "$NV_MIN_W")" "$(nv_human "$NV_MAX_W")" \
+                "${NV_MAX_CLOCK_MHZ:-unknown}"
+            ;;
+        asleep) printf '%s asleep (runtime_status %s); not woken to read it' "$NV_BDF" "${NV_RUNTIME_STATUS:-unknown}" ;;
+        no_driver) printf '%s, nvidia driver not loaded' "$NV_BDF" ;;
+        no_nvidia_smi) printf '%s, nvidia-smi not found' "$NV_BDF" ;;
+        unreadable) printf '%s, unreadable: %s' "$NV_BDF" "$NV_DETAIL" ;;
+    esac
+}
+
+# The AMD X3D cache or frequency preference. The amd_x3d_vcache driver's amd_x3d_mode is a
+# scheduling hint, not a limit: only cache or frequency is ever written, under the lock,
+# and only when a profile sets X3D_MODE. What this tool set lives in
+# $STATE_DIR/x3d-mode.env, volatile like the driver state it describes, so a later profile
+# without the key undoes only that, and never a mode someone else chose after it.
+readonly X3D_ABSENT_REASON='the amd_x3d_vcache driver is not bound (it needs kernel 6.13 or newer and firmware that exposes the AMDI0101 device)'
+X3D_PATH="" X3D_LIVE="" X3D_STATE="" X3D_REASON=""
+XR_MODE="" XR_PRIOR="" XR_SET_AT=""
+
+# Sets NAME to the first line of FILE without control characters, and fails when FILE
+# cannot be read. Builtins only.
+x3d_read_line() {
+    local _x3d_line=""
+    [[ -r "$2" ]] || return 1
+    { IFS= read -r _x3d_line || true; } 2>/dev/null < "$2" || return 1
+    printf -v "$1" '%s' "${_x3d_line//[[:cntrl:]]/}"
+}
+
+# Sets X3D_PATH, X3D_LIVE, X3D_STATE (ok, absent or unusable) and X3D_REASON from the one
+# AMDI0101 amd_x3d_mode attribute under X3D_DRIVER_DIR. It reads and never writes.
+x3d_probe() {
+    local LC_ALL=C dev value=""
+    local -a x3d_files=()
+    X3D_PATH="" X3D_LIVE="" X3D_STATE=absent X3D_REASON="$X3D_ABSENT_REASON"
+    for dev in "$X3D_DRIVER_DIR"/AMDI0101:*; do
+        if [[ -e "$dev/amd_x3d_mode" || -L "$dev/amd_x3d_mode" ]]; then x3d_files+=("$dev/amd_x3d_mode"); fi
+    done
+    (( ${#x3d_files[@]} > 0 )) || return 0
+    X3D_STATE=unusable
+    if (( ${#x3d_files[@]} > 1 )); then
+        X3D_REASON="more than one amd_x3d_vcache device"
+        return 0
+    fi
+    X3D_PATH="${x3d_files[0]}"
+    if ! regular_file "$X3D_PATH" || ! x3d_read_line value "$X3D_PATH"; then
+        X3D_REASON="$X3D_PATH is not a regular readable sysfs attribute"
+        return 0
+    fi
+    if ! in_list "$value" "${X3D_MODE_VALUES[@]}"; then
+        X3D_REASON="$X3D_PATH reads '${value:0:32}', not cache or frequency"
+        return 0
+    fi
+    X3D_STATE=ok X3D_LIVE="$value" X3D_REASON=""
+}
+
+# Sets XR_MODE, XR_PRIOR and XR_SET_AT from the record. Returns 0, with them empty, when
+# there is no record, and 1 when there is one this tool does not trust: a symlink, not a
+# regular file, unreadable, or a value of a shape it never writes.
+x3d_record_read() {
+    local LC_ALL=C file="$STATE_DIR/x3d-mode.env" records record
+    local at_re='^[0-9A-Za-z :+.-]{1,64}$'
+    local -A got=()
+    XR_MODE="" XR_PRIOR="" XR_SET_AT=""
+    [[ -e "$file" || -L "$file" ]] || return 0
+    records="$(state_records "$file" "${X3D_RECORD_KEYS[@]}")" || return 1
+    while IFS= read -r record; do
+        [[ -z "$record" ]] || got[${record%%=*}]="${record#*=}"
+    done <<<"$records"
+    in_list "${got[MODE]:-}" "${X3D_MODE_VALUES[@]}" || return 1
+    in_list "${got[PRIOR]:-}" "${X3D_MODE_VALUES[@]}" || return 1
+    [[ "${got[SET_AT]:-}" =~ $at_re ]] || return 1
+    XR_MODE="${got[MODE]}" XR_PRIOR="${got[PRIOR]}" XR_SET_AT="${got[SET_AT]}"
+}
+
+# Writes the record from XR_*, or removes it when XR_MODE is empty. Fails when the record
+# could not be stored.
+x3d_record_write() {
+    local file="$STATE_DIR/x3d-mode.env"
+    if [[ -z "$XR_MODE" ]]; then
+        [[ -e "$file" || -L "$file" ]] || return 0
+        if ! regular_file "$file"; then
+            warn "Could not remove $file: it is not a regular file, so status and later applies ignore it."
+        elif ! rm -f -- "$file"; then
+            warn "Could not remove $file; status may still show an X3D mode this tool no longer holds."
+        fi
+        return 0
+    fi
+    mkdir -p -- "$STATE_DIR" 2>/dev/null || return 1
+    atomic_write 0644 "$file" "$(printf 'MODE=%s\nPRIOR=%s\nSET_AT=%s' "$XR_MODE" "$XR_PRIOR" "$XR_SET_AT")"$'\n'
+}
+
+x3d_mode_meaning() {
+    if [[ "$1" == cache ]]; then
+        printf 'the scheduler prefers the larger-L3 CCD'
+    else
+        printf 'the scheduler prefers the higher-frequency CCD'
+    fi
+}
+
+# The set path for X3D_MODE=WANT, after the record was read. It never dies, and no outcome
+# changes the apply result: a refused or skipped mode is a warning.
+x3d_set() {
+    local dry_run="$1" want="$2" base readback="" rc=0
+    local old_mode="$XR_MODE" old_prior="$XR_PRIOR" old_set_at="$XR_SET_AT"
+    x3d_probe
+    if [[ "$X3D_STATE" != ok ]]; then
+        X3D_MODE_APPLIED=unsupported
+        warn "X3D_MODE=$want was skipped: $X3D_REASON; the CPU limits still apply."
+        return 0
+    fi
+    base="$X3D_LIVE"
+    [[ -z "$XR_MODE" || "$XR_MODE" != "$X3D_LIVE" ]] || base="$XR_PRIOR"
+    if [[ "$X3D_LIVE" == "$want" ]]; then
+        X3D_MODE_APPLIED=yes
+        info "AMD X3D mode: $want (already set)"
+        if [[ "$dry_run" != 1 && "$want" == "$base" ]]; then
+            XR_MODE=""
+            x3d_record_write || true
+        fi
+        return 0
+    fi
+    if [[ "$dry_run" == 1 ]]; then
+        try_write_sysfs 1 "$want" "$X3D_PATH"
+        return 0
+    fi
+    # Recorded before the write, so an apply interrupted after it still leaves the mode
+    # for the next apply to restore.
+    if [[ "$want" != "$base" ]]; then
+        XR_MODE="$want" XR_PRIOR="$base" XR_SET_AT="$(gpu_now)"
+        if ! x3d_record_write; then
+            XR_MODE="$old_mode" XR_PRIOR="$old_prior" XR_SET_AT="$old_set_at"
+            X3D_MODE_APPLIED=unavailable
+            warn "X3D_MODE=$want was skipped: it could not be recorded in $STATE_DIR/x3d-mode.env, so a later apply could not undo it; the CPU limits still apply."
+            return 0
+        fi
+    fi
+    try_write_sysfs 0 "$want" "$X3D_PATH" || rc=$?
+    x3d_read_line readback "$X3D_PATH" || readback=unreadable
+    if (( rc == 0 )) && [[ "$readback" == "$want" ]]; then
+        X3D_MODE_APPLIED=yes
+        info "AMD X3D mode: $want ($(x3d_mode_meaning "$want"))"
+        if [[ "$want" == "$base" ]]; then
+            XR_MODE=""
+            x3d_record_write || true
+        fi
+        return 0
+    fi
+    X3D_MODE_APPLIED=no
+    warn "X3D_MODE=$want did not take: $X3D_PATH reads '${readback:0:32}'; the CPU limits still apply."
+    XR_MODE="$old_mode" XR_PRIOR="$old_prior" XR_SET_AT="$old_set_at"
+    x3d_record_write || warn "Could not put $STATE_DIR/x3d-mode.env back to its state before this apply."
+}
+
+x3d_restore_failed() {
+    warn "Could not restore the X3D mode legion-powerctl set ($XR_MODE): $1; it stays until the next apply or a reboot."
+}
+
+# The restore path, with a trusted record and no X3D_MODE: PRIOR goes back only while the
+# mode this tool set is still the one in force.
+x3d_restore() {
+    local dry_run="$1" set_mode="$XR_MODE" readback="" rc=0
+    if [[ "$dry_run" == 1 ]]; then
+        printf 'DRY RUN: would restore the X3D mode to %s if it still reads %s\n' "$XR_PRIOR" "$XR_MODE"
+        return 0
+    fi
+    x3d_probe
+    if [[ "$X3D_STATE" != ok ]]; then
+        X3D_MODE_APPLIED=restore_failed
+        x3d_restore_failed "$X3D_REASON"
+        return 0
+    fi
+    if [[ "$X3D_LIVE" != "$set_mode" ]]; then
+        X3D_MODE_APPLIED=released
+        XR_MODE=""
+        x3d_record_write || true
+        info "The X3D mode reads $X3D_LIVE, changed outside legion-powerctl after it set $set_mode; left as it is."
+        return 0
+    fi
+    try_write_sysfs 0 "$XR_PRIOR" "$X3D_PATH" || rc=$?
+    x3d_read_line readback "$X3D_PATH" || readback=unreadable
+    if (( rc == 0 )) && [[ "$readback" == "$XR_PRIOR" ]]; then
+        X3D_MODE_APPLIED=restored
+        info "AMD X3D mode restored to $XR_PRIOR."
+        XR_MODE=""
+        x3d_record_write || true
+        return 0
+    fi
+    X3D_MODE_APPLIED=restore_failed
+    x3d_restore_failed "$X3D_PATH reads '${readback:0:32}'"
+}
+
+# The step after EPP. With no X3D_MODE and no trusted record, or for a legion-powerbench
+# scratch profile, it reads and writes nothing under the driver directory.
+apply_x3d() {
+    local dry_run="$1" profile="$2"
+    X3D_MODE_APPLIED=unchanged
+    if ! x3d_record_read; then
+        warn "Ignoring $STATE_DIR/x3d-mode.env: it is a symlink, not a regular file or not in the form this tool writes, so no X3D mode is restored from it."
+    fi
+    if [[ -n "$X3D_MODE" ]]; then
+        x3d_set "$dry_run" "$X3D_MODE"
+    elif [[ -n "$XR_MODE" && "$profile" != powerbench-* ]]; then
+        x3d_restore "$dry_run"
+    fi
+    return 0
+}
+
+# Sets X3D_LAYOUT (split, uniform, mixed or unreadable) and the L3 groups, ordered by their
+# lowest CPU, from the cpuN/cache/indexM whose level reads 3. Builtins only, and only a
+# CPU no group covers yet is opened; any malformed or overlapping entry leaves no group.
+X3D_LAYOUT="" X3D_CACHE_CPUS="" X3D_FREQ_CPUS="" X3D_CACHE_KB="" X3D_FREQ_KB=""
+X3D_GROUP_CPUS=() X3D_GROUP_KB=() X3D_GROUP_LOW=()
+x3d_map_probe() {
+    local LC_ALL=C dir cpu index level l3 size list part lo hi last n i j kb
+    local list_re='^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$'
+    local -a parts=() kbs=()
+    local -A covered=() mine=() seen_kb=()
+    X3D_LAYOUT=unreadable X3D_CACHE_CPUS="" X3D_FREQ_CPUS="" X3D_CACHE_KB="" X3D_FREQ_KB=""
+    X3D_GROUP_CPUS=() X3D_GROUP_KB=() X3D_GROUP_LOW=()
+    for dir in "$SYSFS_CPU_ROOT"/cpu[0-9]*; do
+        cpu="${dir##*/cpu}"
+        [[ "$cpu" =~ ^(0|[1-9][0-9]{0,3})$ ]] || continue
+        (( cpu < 8192 )) || continue
+        [[ -z "${covered[$cpu]:-}" ]] || continue
+        l3=""
+        for index in "$dir"/cache/index[0-9]*; do
+            nv_read_file level "$index/level"
+            if [[ "$level" == 3 ]]; then
+                l3="$index"
+                break
+            fi
+        done
+        [[ -n "$l3" ]] || continue
+        nv_read_file size "$l3/size"
+        nv_read_file list "$l3/shared_cpu_list"
+        if [[ ! "$size" =~ ^[0-9]{1,12}K$ || ! "$list" =~ $list_re ]]; then
+            x3d_map_clear
+            return 0
+        fi
+        IFS=, read -r -a parts <<<"$list"
+        mine=() last=-1
+        for part in "${parts[@]}"; do
+            lo="${part%%-*}" hi="${part##*-}"
+            if [[ ! "$lo" =~ ^[0-9]{1,4}$ || ! "$hi" =~ ^[0-9]{1,4}$ ]]; then
+                x3d_map_clear
+                return 0
+            fi
+            lo=$(( 10#$lo )) hi=$(( 10#$hi ))
+            if (( lo <= last || lo > hi || hi >= 8192 )); then
+                x3d_map_clear
+                return 0
+            fi
+            for (( n = lo; n <= hi; n++ )); do
+                if [[ -n "${covered[$n]:-}" ]]; then
+                    x3d_map_clear
+                    return 0
+                fi
+                covered[$n]=1 mine[$n]=1
+            done
+            last="$hi"
+        done
+        if [[ -z "${mine[$cpu]:-}" ]]; then
+            x3d_map_clear
+            return 0
+        fi
+        kb="${size%K}"
+        lo="${parts[0]%%-*}"
+        X3D_GROUP_CPUS+=("$list") X3D_GROUP_KB+=("$(( 10#$kb ))") X3D_GROUP_LOW+=("$(( 10#$lo ))")
+    done
+    (( ${#X3D_GROUP_CPUS[@]} > 0 )) || return 0
+    # Insertion sort by the lowest CPU: the glob visits cpu10 before cpu2.
+    for (( i = 1; i < ${#X3D_GROUP_CPUS[@]}; i++ )); do
+        for (( j = i; j > 0 && X3D_GROUP_LOW[j-1] > X3D_GROUP_LOW[j]; j-- )); do
+            list="${X3D_GROUP_CPUS[j]}" kb="${X3D_GROUP_KB[j]}" lo="${X3D_GROUP_LOW[j]}"
+            X3D_GROUP_CPUS[j]="${X3D_GROUP_CPUS[j-1]}" X3D_GROUP_KB[j]="${X3D_GROUP_KB[j-1]}"
+            X3D_GROUP_LOW[j]="${X3D_GROUP_LOW[j-1]}"
+            X3D_GROUP_CPUS[j-1]="$list" X3D_GROUP_KB[j-1]="$kb" X3D_GROUP_LOW[j-1]="$lo"
+        done
+    done
+    for kb in "${X3D_GROUP_KB[@]}"; do
+        [[ -n "${seen_kb[$kb]:-}" ]] || kbs+=("$kb")
+        seen_kb[$kb]=1
+    done
+    case "${#kbs[@]}" in
+        1) X3D_LAYOUT=uniform ;;
+        2)
+            X3D_LAYOUT=split X3D_CACHE_KB="${kbs[0]}" X3D_FREQ_KB="${kbs[1]}"
+            if (( kbs[1] > kbs[0] )); then X3D_CACHE_KB="${kbs[1]}" X3D_FREQ_KB="${kbs[0]}"; fi
+            for i in "${!X3D_GROUP_CPUS[@]}"; do
+                if (( X3D_GROUP_KB[i] == X3D_CACHE_KB )); then
+                    X3D_CACHE_CPUS+="${X3D_CACHE_CPUS:+,}${X3D_GROUP_CPUS[i]}"
+                else
+                    X3D_FREQ_CPUS+="${X3D_FREQ_CPUS:+,}${X3D_GROUP_CPUS[i]}"
+                fi
+            done
+            ;;
+        *) X3D_LAYOUT=mixed ;;
+    esac
+}
+
+x3d_map_clear() {
+    X3D_LAYOUT=unreadable X3D_GROUP_CPUS=() X3D_GROUP_KB=() X3D_GROUP_LOW=()
+}
+
+# x3d_size_set VAR KB sets VAR to the size in MB, or in KB when it is not whole megabytes.
+x3d_size_set() {
+    if (( $2 % 1024 == 0 )); then
+        printf -v "$1" '%s MB' "$(( $2 / 1024 ))"
+    else
+        printf -v "$1" '%s KB' "$2"
+    fi
+}
+
+x3d_size_text() {
+    local size
+    x3d_size_set size "$1"
+    printf '%s' "$size"
+}
+
+x3d_groups_text() {
+    local i size joined=""
+    for i in "${!X3D_GROUP_CPUS[@]}"; do
+        x3d_size_set size "${X3D_GROUP_KB[i]}"
+        joined+="${joined:+, }CPUs ${X3D_GROUP_CPUS[i]} ($size)"
+    done
+    printf '%s' "$joined"
+}
+
+x3d_map_doctor_text() {
+    case "$X3D_LAYOUT" in
+        split)
+            printf 'cache CCD (%s L3): CPUs %s; frequency CCD (%s L3): CPUs %s' \
+                "$(x3d_size_text "$X3D_CACHE_KB")" "$X3D_CACHE_CPUS" \
+                "$(x3d_size_text "$X3D_FREQ_KB")" "$X3D_FREQ_CPUS"
+            ;;
+        uniform) printf 'no 3D V-Cache split; L3 groups: %s' "$(x3d_groups_text)" ;;
+        mixed) printf 'L3 groups of more than two sizes, so no cache/frequency map: %s' "$(x3d_groups_text)" ;;
+        *) printf 'no usable L3 cache data under cpuN/cache, so no CCD map' ;;
+    esac
+}
+
+# After x3d_map_probe and x3d_probe.
+x3d_status_text() {
+    local map="no cache/frequency CCD split in sysfs" mode="mode not available"
+    if [[ "$X3D_LAYOUT" == split ]]; then
+        map="cache CCD $X3D_CACHE_CPUS ($(x3d_size_text "$X3D_CACHE_KB") L3), frequency CCD $X3D_FREQ_CPUS ($(x3d_size_text "$X3D_FREQ_KB") L3)"
+    fi
+    if [[ "$X3D_STATE" == ok ]]; then
+        mode="mode $X3D_LIVE"
+        if x3d_record_read && [[ -n "$XR_MODE" && "$XR_MODE" == "$X3D_LIVE" ]]; then
+            mode+=" (set by legion-powerctl, was $XR_PRIOR)"
+        fi
+    fi
+    printf '%s; %s' "$map" "$mode"
+}
+
+# After x3d_map_probe and x3d_probe.
+x3d_json() {
+    local i mode_set=null
+    if x3d_record_read && [[ -n "$XR_MODE" ]]; then
+        mode_set="{\"mode\":\"$XR_MODE\",\"prior\":\"$XR_PRIOR\",\"set_at\":\"$(json_escape "$XR_SET_AT")\"}"
+    fi
+    printf '{"layout":"%s","cache_cpus":%s,"frequency_cpus":%s,"l3_groups":[' "$X3D_LAYOUT" \
+        "$(json_string_or_null "$X3D_CACHE_CPUS")" "$(json_string_or_null "$X3D_FREQ_CPUS")"
+    for i in "${!X3D_GROUP_CPUS[@]}"; do
+        (( i == 0 )) || printf ','
+        printf '{"cpus":"%s","l3_kb":%s}' "${X3D_GROUP_CPUS[i]}" "${X3D_GROUP_KB[i]}"
+    done
+    printf '],"mode":%s,"mode_detail":%s,"mode_set":%s}' "$(json_string_or_null "$X3D_LIVE")" \
+        "$(json_string_or_null "$X3D_REASON")" "$mode_set"
+}
+
+# CCD-map and X3D-mode, judged against PROFILE (the profile boot applies now). Each is OK
+# or WARN, never FAIL, and neither writes the control or the record.
+doctor_x3d_rows() {
+    local profile="$1" want="" fix="; re-run 'legion-powerctl apply'"
+    X3D_DOCTOR_WARNINGS=0
+    x3d_map_probe
+    doctor_line OK CCD-map "$(x3d_map_doctor_text)"
+    x3d_probe
+    if try_load_profile "$profile"; then want="$X3D_MODE"; fi
+    x3d_record_read || XR_MODE=""
+    [[ "$DOCTOR_BEFORE_ENABLE" != 1 ]] || fix="; enabling the service applies it"
+    if [[ -z "$want" ]]; then
+        if [[ "$X3D_STATE" == ok && -n "$XR_MODE" && "$XR_MODE" == "$X3D_LIVE" ]]; then
+            doctor_line WARN X3D-mode "$XR_MODE is still set by an earlier apply; applying '$profile' restores $XR_PRIOR"
+            X3D_DOCTOR_WARNINGS=1
+        elif [[ "$X3D_STATE" == absent ]]; then
+            doctor_line OK X3D-mode "not available: $X3D_REASON; X3D_MODE would be skipped"
+        elif [[ "$X3D_STATE" == unusable ]]; then
+            doctor_line WARN X3D-mode "$X3D_REASON"
+            X3D_DOCTOR_WARNINGS=1
+        else
+            doctor_line OK X3D-mode "$X3D_LIVE, the driver's current preference; the active profile leaves it untouched"
+        fi
+    elif [[ "$X3D_STATE" != ok ]]; then
+        doctor_line WARN X3D-mode "the active profile sets X3D_MODE=$want but $X3D_REASON; apply skips it"
+        X3D_DOCTOR_WARNINGS=1
+    elif [[ "$X3D_LIVE" == "$want" ]]; then
+        doctor_line OK X3D-mode "$want, as the active profile sets"
+    else
+        doctor_line WARN X3D-mode "X3D_MODE=$want but the driver reports $X3D_LIVE$fix"
+        X3D_DOCTOR_WARNINGS=1
+    fi
+}
+
+# The platform rows read sysfs only and never write it. A profile or choice is a token
+# of the kernel's own form; anything else is dropped.
+platform_token() {
+    local LC_ALL=C
+    [[ "$1" =~ ^[a-z0-9-]{1,32}$ ]]
+}
+
+# Sets PF_PROFILE and PF_CHOICES (at most 16) from the profile file $1 and the choices
+# file $2, and succeeds, only when the profile reads as a token.
+platform_read_source() {
+    local LC_ALL=C profile choices token
+    local -a tokens=()
+    nv_read_file profile "$1"
+    platform_token "$profile" || return 1
+    nv_read_file choices "$2"
+    read -r -a tokens <<<"$choices" || true
+    PF_PROFILE="$profile" PF_CHOICES=()
+    for token in "${tokens[@]}"; do
+        (( ${#PF_CHOICES[@]} < 16 )) || break
+        if platform_token "$token"; then PF_CHOICES+=("$token"); fi
+    done
+}
+
+# BIOS version and date from DMI, without control characters and at most 64 characters
+# each; empty when DMI reports none.
+bios_field() {
+    local _bios_value
+    _bios_value="$(dmi_field "$2" || true)"
+    nv_clean _bios_value "$_bios_value"
+    nv_clean "$1" "${_bios_value:0:64}"
+}
+
+bios_probe() {
+    bios_field PF_BIOS_VERSION bios_version
+    bios_field PF_BIOS_DATE bios_date
+}
+
+# The ACPI platform profile in force, read only. The source is the class device named
+# lenovo-wmi-gamezone, else the legacy firmware file, else the first class device; a
+# handler is chosen by its name, never by its index. Also reads the BIOS through DMI.
+PF_PROFILE="" PF_SOURCE="" PF_BIOS_VERSION="" PF_BIOS_DATE=""
+PF_CHOICES=()
+platform_probe() {
+    local LC_ALL=C dev name first="" gamezone=""
+    PF_PROFILE="" PF_CHOICES=() PF_SOURCE=""
+    for dev in "$PLATFORM_PROFILE_ROOT"/*; do
+        [[ -d "$dev" ]] || continue
+        [[ -n "$first" ]] || first="$dev"
+        nv_read_file name "$dev/name"
+        if [[ -z "$gamezone" && "$name" == lenovo-wmi-gamezone ]]; then gamezone="$dev"; fi
+    done
+    if [[ -n "$gamezone" ]] && platform_read_source "$gamezone/profile" "$gamezone/choices"; then
+        PF_SOURCE=lenovo-wmi-gamezone
+    elif platform_read_source "$ACPI_PLATFORM_PROFILE" "${ACPI_PLATFORM_PROFILE}_choices"; then
+        PF_SOURCE="ACPI platform_profile"
+    elif [[ -n "$first" ]] && platform_read_source "$first/profile" "$first/choices"; then
+        nv_read_file name "$first/name"
+        [[ "$name" =~ ^[A-Za-z0-9_.-]{1,40}$ ]] || name="an unnamed platform-profile handler"
+        PF_SOURCE="$name"
+    fi
+    bios_probe
+}
+
+# The charger: usb-c when a USB supply that is not a device's own reads online 1 or 2,
+# else what power_source decides, as mains, battery or unknown. CH_WATTS is the
+# negotiated contract of an online USB supply in PD mode, voltage_now x current_now.
+CH_SOURCE=unknown CH_WATTS=""
+charger_probe() {
+    local LC_ALL=C supply type scope online usb_type volts amps deciwatts
+    CH_SOURCE="" CH_WATTS=""
+    for supply in "$POWER_SUPPLY_ROOT"/*; do
+        nv_read_file type "$supply/type"
+        [[ "$type" == USB ]] || continue
+        nv_read_file scope "$supply/scope"
+        [[ "$scope" != Device ]] || continue
+        nv_read_file online "$supply/online"
+        [[ "$online" == 1 || "$online" == 2 ]] || continue
+        CH_SOURCE=usb-c
+        nv_read_file usb_type "$supply/usb_type"
+        [[ " $usb_type " == *" [PD] "* || " $usb_type " == *" [PD_PPS] "* ]] || continue
+        nv_read_file volts "$supply/voltage_now"
+        nv_read_file amps "$supply/current_now"
+        [[ "$volts" =~ ^[1-9][0-9]{0,8}$ && "$amps" =~ ^[1-9][0-9]{0,8}$ ]] || continue
+        # microvolts x microamps, rounded to tenths of a watt
+        deciwatts=$(( (volts * amps + 50000000000) / 100000000000 ))
+        (( deciwatts > 0 )) || continue
+        if (( deciwatts % 10 == 0 )); then
+            CH_WATTS="$(( deciwatts / 10 ))"
+        else
+            CH_WATTS="$(( deciwatts / 10 )).$(( deciwatts % 10 ))"
+        fi
+        break
+    done
+    [[ -z "$CH_SOURCE" ]] || return 0
+    case "$(power_source)" in
+        ac) CH_SOURCE=mains ;;
+        battery) CH_SOURCE=battery ;;
+        *) CH_SOURCE=unknown ;;
+    esac
+}
+
+charger_status_text() {
+    case "$CH_SOURCE" in
+        mains) printf 'AC adapter (Mains)' ;;
+        usb-c)
+            if [[ -n "$CH_WATTS" ]]; then
+                printf 'USB-C, %s W negotiated' "$CH_WATTS"
+            else
+                printf 'USB-C, watts not reported'
+            fi
+            ;;
+        battery) printf 'on battery' ;;
+        *) printf 'unknown' ;;
+    esac
+}
+
+# The battery charge mode. Conservation is the firmware's own battery-care mode, written
+# only through the vendor driver's attribute and only for BATTERY_CONSERVATION; rapid
+# charge is only ever read. Exactly one control is used, the first of: a Battery supply's
+# charge_types that lists Long_Life or cannot be read, ideapad_acpi conservation_mode,
+# LenovoLegionLinux battery_conservation. Probing stops at the first, so conservation_mode
+# is never read beside charge_types.
+BC_CONTROL="" BC_FILE="" BC_CONSERVATION="" BC_RAPID="" BC_STEP=""
+
+# Sets NAME to on, off or unreadable from a 0/1 attribute.
+battery_bit() {
+    local _bc_value
+    nv_read_file _bc_value "$2"
+    case "$_bc_value" in
+        1) printf -v "$1" on ;;
+        0) printf -v "$1" off ;;
+        *) printf -v "$1" unreadable ;;
+    esac
+}
+
+# Sets BC_CONTROL (charge_types, conservation_mode, legion or empty), BC_FILE,
+# BC_CONSERVATION (on, off, unreadable, or empty without a control) and BC_RAPID (on, off,
+# unreadable or not_exposed). Builtins only; it never fails and writes nothing.
+battery_probe() {
+    local LC_ALL=C supply type file line token selected="" count=0 fast=0 long_life=0
+    local rapid_fallback=not_exposed
+    local -a tokens=()
+    BC_CONTROL="" BC_FILE="" BC_CONSERVATION="" BC_RAPID=""
+    for supply in "$POWER_SUPPLY_ROOT"/*; do
+        nv_read_file type "$supply/type"
+        [[ "$type" == Battery ]] || continue
+        file="$supply/charge_types"
+        regular_file "$file" || continue
+        nv_read_file line "$file"
+        tokens=() selected="" count=0 fast=0 long_life=0
+        [[ -z "$line" ]] || read -r -a tokens <<<"$line" || true
+        for token in "${tokens[@]}"; do
+            if [[ "$token" == \[*\] ]]; then
+                token="${token:1:${#token}-2}"
+                count=$(( count + 1 ))
+                selected="$token"
+            fi
+            [[ "$token" != Fast ]] || fast=1
+            [[ "$token" != Long_Life ]] || long_life=1
+        done
+        [[ -z "$line" ]] || (( long_life == 1 )) || continue
+        BC_CONTROL=charge_types BC_FILE="$file"
+        if (( count == 1 )); then
+            BC_CONSERVATION=off
+            [[ "$selected" != Long_Life ]] || BC_CONSERVATION=on
+            if [[ "$selected" == Fast ]]; then
+                BC_RAPID=on
+            elif (( fast == 1 )); then
+                BC_RAPID=off
+            fi
+        else
+            BC_CONSERVATION=unreadable rapid_fallback=unreadable
+        fi
+        break
+    done
+    if [[ -z "$BC_CONTROL" ]]; then
+        for file in "$PLATFORM_BUS_ROOT"/drivers/ideapad_acpi/VPC2004:*/conservation_mode; do
+            regular_file "$file" || continue
+            BC_CONTROL=conservation_mode BC_FILE="$file"
+            break
+        done
+    fi
+    if [[ -z "$BC_CONTROL" ]]; then
+        for file in "$PLATFORM_BUS_ROOT"/devices/legion/battery_conservation \
+                "$PLATFORM_BUS_ROOT"/drivers/legion/PNP0C09:*/battery_conservation; do
+            regular_file "$file" || continue
+            BC_CONTROL=legion BC_FILE="$file"
+            break
+        done
+    fi
+    [[ -z "$BC_CONTROL" || "$BC_CONTROL" == charge_types ]] || battery_bit BC_CONSERVATION "$BC_FILE"
+    [[ -z "$BC_RAPID" ]] || return 0
+    BC_RAPID="$rapid_fallback"
+    for file in "$PLATFORM_BUS_ROOT"/devices/legion/rapidcharge \
+            "$PLATFORM_BUS_ROOT"/drivers/legion/PNP0C09:*/rapidcharge; do
+        regular_file "$file" || continue
+        battery_bit BC_RAPID "$file"
+        break
+    done
+}
+
+# The literal written to the control for WANT (on or off).
+battery_value() {
+    if [[ "$BC_CONTROL" == charge_types ]]; then
+        if [[ "$1" == on ]]; then printf 'Long_Life'; else printf 'Standard'; fi
+    elif [[ "$1" == on ]]; then
+        printf '1'
+    else
+        printf '0'
+    fi
+}
+
+# Probes and sets BC_STEP for WANT: none, unreadable, already, rapid_on or write.
+battery_plan() {
+    local want="$1"
+    battery_probe
+    if [[ -z "$BC_CONTROL" ]]; then
+        BC_STEP=none
+    elif [[ "$BC_CONSERVATION" == unreadable ]]; then
+        BC_STEP=unreadable
+    elif [[ "$BC_CONSERVATION" == "$want" ]]; then
+        BC_STEP=already
+    elif [[ "$want" == on && "$BC_RAPID" == on ]]; then
+        BC_STEP=rapid_on
+    else
+        BC_STEP="write"
+    fi
+}
+
+battery_rapid_unknown_warning() {
+    [[ "$1" == on && "$BC_RAPID" != off ]] || return 0
+    warn "Rapid charge cannot be read through $BC_CONTROL, so if the firmware had it on, the driver turns it off as conservation goes on."
+}
+
+battery_state_text() {
+    case "$1" in
+        not_exposed) printf 'not exposed' ;;
+        '') printf -- '-' ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
+# The apply step for BATTERY_CONSERVATION, for an apply that resolved the boot profile from
+# config.conf. Without the key it reads and writes nothing; every problem is a warning.
+apply_battery_conservation() {
+    local dry_run="$1" want="$BATTERY_CONSERVATION" value
+    [[ -n "$want" ]] || return 0
+    [[ "$dry_run" == 1 ]] || acquire_mutation_lock
+    battery_plan "$want"
+    case "$BC_STEP" in
+        none) warn "BATTERY_CONSERVATION=$want was not applied: no battery charge-mode control was found." ;;
+        unreadable) warn "BATTERY_CONSERVATION=$want was not applied: $BC_FILE could not be read." ;;
+        rapid_on) warn "BATTERY_CONSERVATION=on was not applied: rapid charge is on, and legion-powerctl never turns it off." ;;
+        already) info "Battery conservation is already $want (BATTERY_CONSERVATION)." ;;
+        *)
+            battery_rapid_unknown_warning "$want"
+            value="$(battery_value "$want")"
+            if ! try_write_sysfs "$dry_run" "$value" "$BC_FILE"; then
+                warn "BATTERY_CONSERVATION=$want was not applied: writing '$value' to $BC_FILE failed."
+            elif [[ "$dry_run" != 1 ]]; then
+                info "Battery conservation set to $want (BATTERY_CONSERVATION)."
+            fi
+            ;;
+    esac
+    return 0
+}
+
+battery_status_json() {
+    local conservation="$BC_CONSERVATION" rapid="$BC_RAPID"
+    [[ "$conservation" == on || "$conservation" == off ]] || conservation=""
+    [[ "$rapid" == on || "$rapid" == off ]] || rapid=""
+    printf '{"control":%s,"conservation":%s,"rapid_charge":%s,"configured":%s}' \
+        "$(json_string_or_null "$BC_CONTROL")" "$(json_string_or_null "$conservation")" \
+        "$(json_string_or_null "$rapid")" "$(json_string_or_null "$BATTERY_CONSERVATION")"
+}
+
+battery_status_line() {
+    local suffix=""
+    [[ -z "$BATTERY_CONSERVATION" ]] || suffix="; BATTERY_CONSERVATION=$BATTERY_CONSERVATION"
+    if [[ -z "$BC_CONTROL" ]]; then
+        printf 'no charge-mode control found%s' "$suffix"
+    else
+        printf 'conservation %s, rapid charge %s (%s)%s' "$BC_CONSERVATION" \
+            "$(battery_state_text "$BC_RAPID")" "$BC_CONTROL" "$suffix"
+    fi
+}
+
+# One Charge-mode row, OK or WARN and never FAIL, after load_global_config. It reads and
+# never writes.
+doctor_battery_row() {
+    local want="$BATTERY_CONSERVATION" tail
+    local -a problems=()
+    BATTERY_DOCTOR_WARNINGS=0
+    battery_probe
+    if [[ -z "$BC_CONTROL" ]]; then
+        if [[ -z "$want" ]]; then
+            doctor_line OK Charge-mode "no charge-mode control found; nothing to manage"
+            return 0
+        fi
+        problems+=("BATTERY_CONSERVATION=$want in $CONFIG_FILE, but no charge-mode control was found")
+    elif [[ "$BC_CONSERVATION" == unreadable ]]; then
+        problems+=("$BC_FILE could not be read; the kernel refuses this read when the firmware reports conservation and rapid charge both on")
+    else
+        [[ "$BC_CONSERVATION" != on || "$BC_RAPID" != on ]] || \
+            problems+=("conservation and rapid charge both read on; they are mutually exclusive")
+        if [[ "$want" == on && "$BC_RAPID" == on && "$BC_CONSERVATION" != on ]]; then
+            problems+=("BATTERY_CONSERVATION=on is not in force because rapid charge is on; legion-powerctl never turns it off. Turn it off first, then run 'sudo legion-powerctl battery conservation on'")
+        elif [[ -n "$want" && "$BC_CONSERVATION" != "$want" ]]; then
+            problems+=("BATTERY_CONSERVATION=$want in $CONFIG_FILE, but conservation is $BC_CONSERVATION; run 'sudo legion-powerctl battery conservation $want'")
+        fi
+    fi
+    if (( ${#problems[@]} > 0 )); then
+        doctor_line WARN Charge-mode "$(join_with '; ' "${problems[@]}")"
+        BATTERY_DOCTOR_WARNINGS=1
+        return 0
+    fi
+    tail="; BATTERY_CONSERVATION is not set, so the firmware's setting is left alone"
+    [[ -z "$want" ]] || tail="; BATTERY_CONSERVATION=$want holds"
+    doctor_line OK Charge-mode "conservation $BC_CONSERVATION, rapid charge $(battery_state_text "$BC_RAPID") ($BC_FILE)$tail"
+}
+
+cmd_battery() {
+    local command="${1:-status}" value
+    case "$command" in
+        status)
+            (( $# <= 1 )) || die "battery status takes no argument; got '$2'."
+            load_global_config
+            battery_probe
+            if [[ -n "$BC_CONTROL" ]]; then
+                printf 'Charge control:  %s (%s)\n' "$BC_CONTROL" "$BC_FILE"
+            else
+                printf 'Charge control:  none found\n'
+            fi
+            printf 'Conservation:    %s\n' "$(battery_state_text "$BC_CONSERVATION")"
+            printf 'Rapid charge:    %s\n' "$(battery_state_text "$BC_RAPID")"
+            if [[ -n "$BATTERY_CONSERVATION" ]]; then
+                printf 'Configured:      BATTERY_CONSERVATION=%s\n' "$BATTERY_CONSERVATION"
+            else
+                printf "Configured:      not set; the firmware's setting is left alone\n"
+            fi
+            if [[ "$BC_CONSERVATION" == on && "$BC_RAPID" == on ]]; then
+                printf 'Note:            conservation and rapid charge both read on; they are mutually exclusive.\n'
+            fi
+            return 0
+            ;;
+        conservation) ;;
+        *) die "Unknown battery command '$command'; use status or conservation." ;;
+    esac
+    (( $# >= 2 )) || die "battery conservation needs on, off or unset."
+    value="$2"
+    in_list "$value" on off unset || die "battery conservation takes on, off or unset; got '$value'."
+    (( $# == 2 )) || die "battery conservation takes one value; got '$3' as well."
+
+    refuse_without_dry_run battery
+    require_root
+    load_global_config
+    acquire_mutation_lock
+    if [[ "$value" == unset ]]; then
+        if ! config_first_value BATTERY_CONSERVATION >/dev/null; then
+            info "BATTERY_CONSERVATION is not set in $CONFIG_FILE; nothing changed."
+            return 0
+        fi
+        write_config_key BATTERY_CONSERVATION ""
+        success "Removed BATTERY_CONSERVATION from $CONFIG_FILE; the battery charge mode stays as it is and boot leaves it alone."
+        return 0
+    fi
+
+    local unchanged="BATTERY_CONSERVATION was not changed." written
+    battery_plan "$value"
+    case "$BC_STEP" in
+        none)
+            die "No battery charge-mode control found (no Battery supply with charge_types, no ideapad_acpi conservation_mode, no legion battery_conservation). $unchanged"
+            ;;
+        unreadable)
+            die "Could not read $BC_FILE, so the charge mode is unknown; the kernel refuses this read when the firmware reports conservation and rapid charge both on. $unchanged"
+            ;;
+        rapid_on)
+            die "Rapid charge is on, and turning conservation on would turn it off. legion-powerctl never turns rapid charge off; turn it off first, then run this again. $unchanged"
+            ;;
+        already) info "Battery conservation is already $value." ;;
+        *)
+            battery_rapid_unknown_warning "$value"
+            written="$(battery_value "$value")"
+            try_write_sysfs 0 "$written" "$BC_FILE" || die "Could not write '$written' to $BC_FILE. $unchanged"
+            ;;
+    esac
+    write_config_key BATTERY_CONSERVATION "$value"
+    success "Battery conservation is $value; BATTERY_CONSERVATION=$value in $CONFIG_FILE holds it at every boot apply."
+}
+
+# Every fan[0-9]_input under every hwmon, grouped by hwmon. Sets FAN_GROUPS, one
+# "name: fan1 N rpm, ..." per hwmon with fans, and FAN_STALLS, one line per hwmon where
+# fan1 or fan2 reads 0 rpm while the other spins above 1000 rpm. Only fan1 and fan2 are
+# compared: a third fan (fan4 on the 83RU) is reported to idle at 0 rpm, so it is listed
+# but never part of the stall rule. With more than one chip a stall names its chip, and a
+# name two chips share gains the hwmon directory, so the stall points at one group.
+FAN_GROUPS=() FAN_STALLS=()
+fan_rows() {
+    local LC_ALL=C dir file name fan value part label i
+    local -a fans=() names=() nodes=() parts=() stalls=()
+    local -A rpm=() seen=()
+    FAN_GROUPS=() FAN_STALLS=()
+    for dir in "$HWMON_ROOT"/*; do
+        fans=("$dir"/fan[0-9]_input)
+        (( ${#fans[@]} > 0 )) || continue
+        nv_read_file name "$dir/name"
+        if [[ ! "$name" =~ ^[A-Za-z0-9_.-]{1,40}$ ]]; then
+            name="${dir##*/}"
+            [[ "$name" =~ ^[A-Za-z0-9_.-]{1,40}$ ]] || name=hwmon
+        fi
+        part="" rpm=()
+        for file in "${fans[@]}"; do
+            fan="${file##*/}"
+            fan="${fan%_input}"
+            nv_read_file value "$file"
+            if [[ ! "$value" =~ ^[0-9]{1,6}$ ]]; then
+                part+="${part:+, }$fan unreadable"
+                continue
+            fi
+            value=$(( 10#$value ))
+            part+="${part:+, }$fan $value rpm"
+            rpm[$fan]="$value"
+        done
+        file="${dir##*/}"
+        [[ "$file" =~ ^[A-Za-z0-9_.-]{1,40}$ ]] || file=hwmon
+        names+=("$name") nodes+=("$file") parts+=("$part") stalls+=("")
+        seen[$name]=$(( ${seen[$name]:-0} + 1 ))
+        [[ -n "${rpm[fan1]:-}" && -n "${rpm[fan2]:-}" ]] || continue
+        if (( rpm[fan1] == 0 && rpm[fan2] > 1000 )); then
+            stalls[-1]="fan1 reads 0 rpm while fan2 spins at ${rpm[fan2]} rpm"
+        elif (( rpm[fan2] == 0 && rpm[fan1] > 1000 )); then
+            stalls[-1]="fan2 reads 0 rpm while fan1 spins at ${rpm[fan1]} rpm"
+        fi
+    done
+    for i in "${!names[@]}"; do
+        label="${names[$i]}"
+        [[ "${seen[$label]}" == 1 ]] || label+=" (${nodes[$i]})"
+        FAN_GROUPS+=("$label: ${parts[$i]}")
+        [[ -n "${stalls[$i]}" ]] || continue
+        if (( ${#names[@]} > 1 )); then
+            FAN_STALLS+=("$label ${stalls[$i]}")
+        else
+            FAN_STALLS+=("${stalls[$i]}")
+        fi
+    done
+}
+
+platform_json() {
+    local choice first=1
+    printf '{"profile":%s,"choices":[' "$(json_string_or_null "$PF_PROFILE")"
+    for choice in "${PF_CHOICES[@]}"; do
+        (( first == 1 )) || printf ','
+        first=0
+        printf '"%s"' "$(json_escape "$choice")"
+    done
+    printf '],"bios_version":%s,"bios_date":%s' \
+        "$(json_string_or_null "$PF_BIOS_VERSION")" "$(json_string_or_null "$PF_BIOS_DATE")"
+    printf ',"charger":{"source":"%s","watts":%s}' "$CH_SOURCE" "$(nv_json_number "$CH_WATTS")"
+    printf ',"dgpu_outputs":%s}' "$(nv_outputs_json)"
 }
 
 collect_status() {
@@ -1639,6 +3778,7 @@ collect_status() {
     STATUS_SERVICE_ENABLED=""
     STATUS_SERVICE_ACTIVE=""
     load_global_config
+    resolve_boot_profile
 
     if [[ -n "$STATUS_PPCTL" && -x "$STATUS_PPCTL" ]]; then
         STATUS_POWER_PROFILE="$("$STATUS_PPCTL" get 2>/dev/null || true)"
@@ -1653,6 +3793,13 @@ collect_status() {
         [[ -n "$STATUS_SERVICE_ENABLED" ]] || STATUS_SERVICE_ENABLED="disabled"
         [[ -n "$STATUS_SERVICE_ACTIVE" ]] || STATUS_SERVICE_ACTIVE="inactive"
     fi
+    collect_live_limits
+    x3d_map_probe
+    x3d_probe
+    nvidia_probe 0
+    platform_probe
+    charger_probe
+    battery_probe
 }
 
 show_frequency_summary() {
@@ -1707,14 +3854,18 @@ profile_json() {
         "$(json_escape "$name")" "$active" "$(json_escape "$PROFILE_DESCRIPTION")"
     printf ',"stapm_w":%s,"slow_w":%s,"fast_w":%s,"temp_c":%s' \
         "$STAPM_W" "$SLOW_W" "$FAST_W" "$TEMP_C"
-    printf ',"power_profile":"%s","min_freq_mhz":"%s","max_freq_mhz":"%s","boost":"%s","epp":"%s"}' \
+    printf ',"power_profile":"%s","min_freq_mhz":"%s","max_freq_mhz":"%s","boost":"%s","epp":"%s"' \
         "$(json_escape "$POWER_PROFILE")" "$(json_escape "$MIN_FREQ_MHZ")" \
         "$(json_escape "$MAX_FREQ_MHZ")" "$(json_escape "$BOOST")" "$(json_escape "$EPP")"
+    printf ',"gpu_power_limit_w":%s,"gpu_clock_max_mhz":%s,"x3d_mode":%s}' \
+        "$(nv_json_number "$GPU_POWER_LIMIT")" "$(nv_json_number "$GPU_CLOCK_MAX")" \
+        "$(json_string_or_null "$X3D_MODE")"
 }
 
-last_apply_records() {
+state_records() {
     local LC_ALL=C
-    local state_file="$STATE_DIR/last-apply.env"
+    local state_file="$1"
+    shift
     regular_file "$state_file" && [[ -r "$state_file" ]] || return 1
     local raw line key value
     while IFS= read -r raw || [[ -n "$raw" ]]; do
@@ -1722,9 +3873,120 @@ last_apply_records() {
         [[ -z "$line" || "$line" == \#* || "$line" != *=* ]] && continue
         key="$(trim "${line%%=*}")"
         value="$(trim "${line#*=}")"
-        in_list "$key" "${LAST_APPLY_KEYS[@]}" || continue
+        in_list "$key" "$@" || continue
         printf '%s=%s\n' "$key" "${value//[[:cntrl:]]/}"
     done < "$state_file"
+}
+
+last_apply_records() {
+    state_records "$STATE_DIR/last-apply.env" "${LAST_APPLY_KEYS[@]}"
+}
+
+# Whether the SMU still holds what the last apply wrote. Firmware can overwrite the limits
+# after an apply, and only root can read them back, so a root read is kept in a record
+# that an unprivileged status (the GUI) reports while it belongs to the current apply.
+collect_live_limits() {
+    LIVE_STATE="" LIVE_SOURCE="" LIVE_CHECKED_AT="" LIVE_DETAIL=""
+    local records record detail rc=0
+    local STAPM_W SLOW_W FAST_W TEMP_C
+    local -A applied=()
+    records="$(last_apply_records)" || return 0
+    while IFS= read -r record; do
+        [[ -z "$record" ]] || applied[${record%%=*}]="${record#*=}"
+    done <<<"$records"
+    [[ "${applied[RESULT]:-}" == ok ]] || return 0
+    STAPM_W="${applied[STAPM_W]:-}" SLOW_W="${applied[SLOW_W]:-}"
+    FAST_W="${applied[FAST_W]:-}" TEMP_C="${applied[TEMP_C]:-}"
+    is_uint "$STAPM_W" && is_uint "$SLOW_W" && is_uint "$FAST_W" && is_uint "$TEMP_C" || return 0
+
+    LIVE_SOURCE=live
+    if [[ -z "$STATUS_RYZENADJ" || ! -x "$STATUS_RYZENADJ" ]]; then
+        LIVE_STATE=unreadable
+        LIVE_DETAIL="ryzenadj not found"
+        return 0
+    fi
+    detail="$(verify_ryzenadj_limits "$STATUS_RYZENADJ")" || rc=$?
+    case "$rc" in
+        0) LIVE_STATE=in_force ;;
+        1)
+            LIVE_STATE=not_in_force
+            case "${applied[VERIFIED]:-}" in yes|partial) LIVE_STATE=reverted ;; esac
+            LIVE_DETAIL="$detail"
+            ;;
+        4) LIVE_STATE=partly_read LIVE_DETAIL="$detail" ;;
+        2) LIVE_STATE=unreadable LIVE_DETAIL="'$STATUS_RYZENADJ -i' returned nothing this version can read" ;;
+        *)
+            if (( EUID == 0 )); then
+                LIVE_STATE=unreadable LIVE_DETAIL="'$STATUS_RYZENADJ -i' failed"
+            elif ! read_live_limits_record "${applied[PROFILE]:-}" "${applied[APPLIED_AT]:-}"; then
+                LIVE_STATE=needs_root LIVE_SOURCE=""
+            fi
+            return 0
+            ;;
+    esac
+    case "$rc" in
+        0|1|4) write_live_limits_record "${applied[PROFILE]:-}" "${applied[APPLIED_AT]:-}" ;;
+    esac
+}
+
+read_live_limits_record() {
+    local profile="$1" applied_at="$2" records record
+    local -A checked=()
+    [[ -n "$applied_at" ]] || return 1
+    records="$(state_records "$STATE_DIR/live-limits.env" "${LIVE_LIMITS_KEYS[@]}")" || return 1
+    while IFS= read -r record; do
+        [[ -z "$record" ]] || checked[${record%%=*}]="${record#*=}"
+    done <<<"$records"
+    [[ "${checked[PROFILE]:-}" == "$profile" && "${checked[APPLIED_AT]:-}" == "$applied_at" ]] || return 1
+    in_list "${checked[STATE]:-}" "${LIVE_RECORD_STATES[@]}" || return 1
+    LIVE_STATE="${checked[STATE]}"
+    LIVE_SOURCE=record
+    LIVE_DETAIL="${checked[DETAIL]:-}"
+    LIVE_CHECKED_AT="${checked[CHECKED_AT]:-}"
+}
+
+write_live_limits_record() {
+    local LC_ALL=C
+    (( EUID == 0 )) || [[ "$TESTING" == 1 ]] || return 0
+    [[ -d "$STATE_DIR" ]] || return 0
+    local content
+    content="$(
+        printf 'PROFILE=%s\n' "${1//[[:cntrl:]]/}"
+        printf 'APPLIED_AT=%s\n' "${2//[[:cntrl:]]/}"
+        printf 'STATE=%s\n' "$LIVE_STATE"
+        printf 'DETAIL=%s\n' "${LIVE_DETAIL//[[:cntrl:]]/}"
+        printf 'CHECKED_AT=%s' "$(date --iso-8601=seconds 2>/dev/null || date)"
+    )"$'\n'
+    atomic_write 0644 "$STATE_DIR/live-limits.env" "$content" 2>/dev/null || true
+}
+
+live_limits_json() {
+    if [[ -z "$LIVE_STATE" ]]; then
+        printf 'null'
+        return 0
+    fi
+    printf '{"state":"%s","source":%s,"checked_at":%s,"detail":%s}' \
+        "$(json_escape "$LIVE_STATE")" "$(json_string_or_null "$LIVE_SOURCE")" \
+        "$(json_string_or_null "$LIVE_CHECKED_AT")" "$(json_string_or_null "$LIVE_DETAIL")"
+}
+
+live_limits_text() {
+    local body suffix="" tail=""
+    local reapply=". Reapply with 'sudo legion-powerctl apply'."
+    case "$LIVE_STATE" in
+        in_force) body="in force" ;;
+        reverted) body="REVERTED by firmware${LIVE_DETAIL:+: $LIVE_DETAIL}" tail="$reapply" ;;
+        not_in_force) body="NOT in force${LIVE_DETAIL:+: $LIVE_DETAIL}" tail="$reapply" ;;
+        partly_read) body="partly read back, the rest match; not read back: $LIVE_DETAIL" ;;
+        unreadable) body="unknown: $LIVE_DETAIL" ;;
+        needs_root) body="not checked: reading the SMU needs root; run 'sudo legion-powerctl status'" ;;
+        *) return 1 ;;
+    esac
+    case "$LIVE_SOURCE:$LIVE_STATE" in
+        live:in_force|live:reverted|live:not_in_force|live:partly_read) suffix=" (read back now)" ;;
+        record:*) suffix=" (last checked ${LIVE_CHECKED_AT:-at an unknown time})" ;;
+    esac
+    printf '%s%s%s' "$body" "$suffix" "$tail"
 }
 
 last_apply_json() {
@@ -1750,9 +4012,14 @@ cmd_status_json() {
 
     printf '{"schema_version":1,"version":"%s"' "$VERSION"
     printf ',"active_profile":"%s"' "$(json_escape "$ACTIVE_PROFILE")"
+    printf ',"boot":{"power_source":"%s","ac_profile":%s,"battery_profile":%s,"profile":"%s"}' \
+        "$BOOT_SOURCE" "$(json_string_or_null "$AC_PROFILE")" \
+        "$(json_string_or_null "$BATTERY_PROFILE")" "$(json_escape "$BOOT_PROFILE")"
     printf ',"power_profile":%s' "$(json_string_or_null "$STATUS_POWER_PROFILE")"
     printf ',"cpu_driver":%s' "$(json_string_or_null "$STATUS_CPU_DRIVER")"
     printf ',"cpu_epp":%s' "$(json_string_or_null "$STATUS_CPU_EPP")"
+    printf ',"x3d":%s' "$(x3d_json)"
+    printf ',"battery":%s' "$(battery_status_json)"
     printf ',"ryzenadj":%s' "$(json_string_or_null "$STATUS_RYZENADJ")"
     if [[ -n "$STATUS_SERVICE_ENABLED" ]]; then
         printf ',"service":{"enabled":"%s","active":"%s"}' \
@@ -1760,7 +4027,11 @@ cmd_status_json() {
     else
         printf ',"service":null'
     fi
+    printf ',"reapply_on":%s' "$(reapply_json)"
     printf ',"last_apply":%s' "$(last_apply_json)"
+    printf ',"live_limits":%s' "$(live_limits_json)"
+    printf ',"gpu":%s' "$(gpu_json)"
+    printf ',"gpu_set":%s' "$(gpu_set_json)"
 
     printf ',"profiles":['
     local files=("$PROFILES_DIR"/*.conf) file name active first=1
@@ -1773,7 +4044,8 @@ cmd_status_json() {
         first=0
         profile_json "$name" "$active"
     done
-    printf ']}\n'
+    printf ']'
+    printf ',"platform":%s}\n' "$(platform_json)"
 }
 
 cmd_status_waybar() {
@@ -1812,17 +4084,43 @@ cmd_status() {
     printf '%s\n' "${C_BOLD}legion-powerctl status${C_RESET}"
     printf 'Version:         %s\n' "$VERSION"
     printf 'Active profile:  %s\n' "$ACTIVE_PROFILE"
+    if [[ -n "$AC_PROFILE$BATTERY_PROFILE" ]]; then
+        printf 'On AC:           %s\n' "${AC_PROFILE:-$ACTIVE_PROFILE (ACTIVE_PROFILE)}"
+        printf 'On battery:      %s\n' "${BATTERY_PROFILE:-$ACTIVE_PROFILE (ACTIVE_PROFILE)}"
+        printf 'Power source:    %s\n' "$(power_source_label "$BOOT_SOURCE")"
+    fi
     printf 'Power profile:   %s\n' "${STATUS_POWER_PROFILE:-unavailable}"
     printf 'CPU driver:      %s\n' "${STATUS_CPU_DRIVER:-unavailable}"
     printf 'CPU EPP:         %s\n' "${STATUS_CPU_EPP:-unavailable}"
+    if [[ "$X3D_LAYOUT" == split || "$X3D_STATE" == ok ]]; then
+        printf 'X3D:             %s\n' "$(x3d_status_text)"
+    fi
     printf 'RyzenAdj:        %s\n' "${STATUS_RYZENADJ:-not found}"
+    printf 'GPU:             %s\n' "$(gpu_status_text)"
     show_frequency_summary
+    if gpu_record_read && [[ -n "$GR_POWER$GR_CLOCK" ]]; then
+        printf 'GPU limits set:  %s (by legion-powerctl, until reboot)\n' "$(gpu_set_summary)"
+    fi
+    if [[ -n "$PF_PROFILE" ]]; then
+        printf 'Platform:        %s (choices: %s)\n' "$PF_PROFILE" "${PF_CHOICES[*]:-none}"
+    else
+        printf 'Platform:        unavailable\n'
+    fi
+    if [[ -n "$PF_BIOS_VERSION" ]]; then
+        printf 'BIOS:            %s (%s)\n' "$PF_BIOS_VERSION" "${PF_BIOS_DATE:-date unknown}"
+    else
+        printf 'BIOS:            unknown\n'
+    fi
+    printf 'Charger:         %s\n' "$(charger_status_text)"
+    [[ -z "$NV_STATE" ]] || printf 'GPU outputs:     %s\n' "$(nv_outputs_text)"
 
     if [[ -n "$STATUS_SERVICE_ENABLED" ]]; then
         printf 'Boot service:    %s / %s\n' "$STATUS_SERVICE_ENABLED" "$STATUS_SERVICE_ACTIVE"
     else
         printf 'Boot service:    systemctl unavailable\n'
     fi
+    printf 'Reapply on:      %s\n' "$(reapply_text "$REAPPLY_ON")"
+    printf 'Battery charge:  %s\n' "$(battery_status_line)"
 
     local last_apply
     if last_apply="$(last_apply_records)"; then
@@ -1834,6 +4132,7 @@ cmd_status() {
     else
         printf '\nLast successful apply: no runtime record (normal immediately after reboot if the service has not run).\n'
     fi
+    [[ -z "$LIVE_STATE" ]] || printf '\nLive limits:     %s\n' "$(live_limits_text)"
 
     printf '\nConfigured profile:\n'
     if try_load_profile "$ACTIVE_PROFILE"; then
@@ -1896,6 +4195,399 @@ dmi_matches() {
     for needle in "$@"; do
         [[ "$haystack" == *"$needle"* ]] || return 1
     done
+}
+
+# Reads is-enabled and is-active of each NVIDIA unit into NV_UNIT_ENABLED and
+# NV_UNIT_ACTIVE, in this shell, so the rows after it can judge nvidia-powerd.
+declare -A NV_UNIT_ENABLED=() NV_UNIT_ACTIVE=()
+nv_unit_read() {
+    local systemctl_bin="$1" unit value
+    NV_UNIT_ENABLED=() NV_UNIT_ACTIVE=()
+    for unit in "${NVIDIA_UNITS[@]}"; do
+        value="$("$systemctl_bin" is-enabled "$unit.service" 2>/dev/null || true)"
+        nv_first_line "NV_UNIT_ENABLED[$unit]" "$value"
+        value="$("$systemctl_bin" is-active "$unit.service" 2>/dev/null || true)"
+        nv_first_line "NV_UNIT_ACTIVE[$unit]" "$value"
+    done
+}
+
+nv_unit_states() {
+    local unit enabled active joined=""
+    for unit in "${NVIDIA_UNITS[@]}"; do
+        enabled="${NV_UNIT_ENABLED[$unit]:-}"
+        active="${NV_UNIT_ACTIVE[$unit]:-}"
+        if [[ -z "$enabled" || "$enabled" == not-found ]]; then
+            joined+="${joined:+, }$unit not installed"
+        else
+            joined+="${joined:+, }$unit ${active:-unknown} ($enabled)"
+        fi
+    done
+    printf '%s' "$joined"
+}
+
+nv_firmware_detail() {
+    local LC_ALL=C attrs="$FIRMWARE_ATTRS_ROOT/lenovo-wmi-other/attributes" entry name gamezone
+    local -a all=() gpu=()
+    gamezone="lenovo-wmi-gamezone not loaded"
+    [[ ! -e "$MODULES_ROOT/lenovo_wmi_gamezone" ]] || gamezone="lenovo-wmi-gamezone loaded"
+    if [[ ! -d "$attrs" ]]; then
+        printf '%s; no lenovo-wmi-other firmware attributes; read only' "$gamezone"
+        return 0
+    fi
+    all=("$attrs"/*/)
+    for entry in "${all[@]}"; do
+        name="${entry%/}"
+        name="${name##*/}"
+        case "$name" in
+            gpu_*|dgpu_*) gpu+=("${name//[[:cntrl:]]/}") ;;
+        esac
+    done
+    if (( ${#gpu[@]} > 0 )); then
+        printf '%s; lenovo-wmi-other: %d attributes, GPU ones: %s; read only' "$gamezone" "${#all[@]}" "${gpu[*]}"
+    else
+        printf '%s; lenovo-wmi-other: %d attributes, none for the GPU; read only' "$gamezone" "${#all[@]}"
+    fi
+}
+
+# The tail GPU-services adds when nvidia-powerd is not installed, or installed but not
+# both active and enabled; nothing otherwise. The tool never installs, enables or unmasks
+# it, it only names the fix.
+nv_powerd_problem() {
+    local enabled="${NV_UNIT_ENABLED[nvidia-powerd]:-}" active="${NV_UNIT_ACTIVE[nvidia-powerd]:-}"
+    local fix="sudo systemctl enable --now nvidia-powerd"
+    if [[ -z "$enabled" || "$enabled" == not-found ]]; then
+        printf '; nvidia-powerd is not installed, so the GPU may stay below its rated power: install the package that ships it (nvidia-utils on Arch), then %s' "$fix"
+        return 0
+    fi
+    if [[ "$active" == active ]]; then
+        case "$enabled" in
+            enabled|enabled-runtime|static|alias|indirect) return 0 ;;
+        esac
+    fi
+    case "$enabled" in
+        masked|masked-runtime) fix="sudo systemctl unmask nvidia-powerd && $fix" ;;
+    esac
+    printf '; nvidia-powerd is %s (%s), so the GPU may stay below its rated power: %s' \
+        "${active:-unknown}" "$enabled" "$fix"
+}
+
+# The tail GPU-power-limit adds when the enforced limit sits below the driver default
+# although neither this tool nor a lowered request explains it; nothing otherwise.
+nv_power_cap_hint() {
+    local enforced default requested
+    [[ "$NV_STATE" == active && -n "$NV_ENFORCED_W" && -n "$NV_DEFAULT_W" && -z "$GR_POWER" ]] || return 0
+    nv_milli enforced "$NV_ENFORCED_W"
+    nv_milli default "$NV_DEFAULT_W"
+    (( enforced < default )) || return 0
+    if [[ -n "$NV_LIMIT_W" ]]; then
+        nv_milli requested "$NV_LIMIT_W"
+        (( requested >= default )) || return 0
+    fi
+    printf '; enforced is below the default, so something outside this tool caps the GPU: '
+    case "$PF_PROFILE" in
+        '') printf 'likely the firmware platform profile or nvidia-powerd' ;;
+        performance|max-power|custom)
+            printf "the platform profile is '%s', so the cap likely comes from the firmware or nvidia-powerd" "$PF_PROFILE"
+            ;;
+        *)
+            printf "likely the platform profile '%s' (Balanced is reported, unverified, to hold the GPU near 85 W on a related Legion)" "$PF_PROFILE"
+            ;;
+    esac
+}
+
+# Read-only NVIDIA rows. They are OK or WARN, never FAIL, so a machine without a working
+# dGPU stack can still pass the doctor gate of enable.
+doctor_gpu_rows() {
+    local systemctl_bin="$1" woke="" change lock supported tail text
+    GPU_DOCTOR_WARNINGS=0
+    nvidia_probe 1
+    if [[ -z "$NV_STATE" ]]; then
+        doctor_line OK GPU "no NVIDIA GPU on the PCI bus (a firmware setting that leaves only the integrated GPU also hides it)"
+        doctor_line OK GPU-firmware "$(nv_firmware_detail)"
+        return 0
+    fi
+    case "$NV_STATE" in
+        no_driver)
+            doctor_line OK GPU "NVIDIA GPU at $NV_BDF; the nvidia driver is not loaded, so nothing more is read"
+            ;;
+        no_nvidia_smi)
+            doctor_line WARN GPU "NVIDIA GPU at $NV_BDF with driver ${NV_DRIVER:-unknown}, but no root-owned nvidia-smi in /usr/bin or /usr/local/bin; install nvidia-utils"
+            GPU_DOCTOR_WARNINGS=1
+            ;;
+        unreadable)
+            doctor_line WARN GPU "NVIDIA GPU at $NV_BDF: nvidia-smi failed: $NV_DETAIL"
+            GPU_DOCTOR_WARNINGS=1
+            ;;
+        *)
+            [[ -z "$NV_WOKE" ]] || woke="; it was asleep (runtime_status $NV_WOKE) and this check woke it"
+            doctor_line OK GPU "${NV_NAME:-unknown} at $NV_BDF, driver ${NV_DRIVER:-unknown}$woke"
+            ;;
+    esac
+
+    if [[ -n "$systemctl_bin" && -x "$systemctl_bin" ]]; then
+        nv_unit_read "$systemctl_bin"
+        text="$(nv_unit_states), persistence mode ${NV_PERSISTENCE:-unknown}"
+        tail=""
+        [[ "$NV_STATE" == no_driver ]] || tail="$(nv_powerd_problem)"
+        if [[ -n "$tail" ]]; then
+            doctor_line WARN GPU-services "$text$tail"
+            GPU_DOCTOR_WARNINGS=$(( GPU_DOCTOR_WARNINGS + 1 ))
+        else
+            doctor_line OK GPU-services "$text"
+        fi
+    else
+        doctor_line OK GPU-services "systemctl unavailable, persistence mode ${NV_PERSISTENCE:-unknown}"
+    fi
+
+    if [[ "$NV_STATE" == active ]]; then
+        change="untested, this check never writes"
+        [[ "$NV_POWER_CONTROL" == untested ]] || change="not supported by the driver"
+        gpu_record_read || true
+        text="enforced $(nv_human "$NV_ENFORCED_W") W, requested $(nv_human "$NV_LIMIT_W") W, default $(nv_human "$NV_DEFAULT_W") W, range $(nv_human "$NV_MIN_W")-$(nv_human "$NV_MAX_W") W, drawing $(nv_human "$NV_DRAW_W") W; changing it: $change"
+        tail="$(nv_power_cap_hint)"
+        if [[ -n "$tail" ]]; then
+            doctor_line WARN GPU-power-limit "$text$tail"
+            GPU_DOCTOR_WARNINGS=$(( GPU_DOCTOR_WARNINGS + 1 ))
+        else
+            doctor_line OK GPU-power-limit "$text"
+        fi
+        nvidia_supported_clocks
+        supported="supported range unknown"
+        [[ -z "$NV_SUPPORTED_MIN_MHZ" ]] || supported="supported $NV_SUPPORTED_MIN_MHZ-$NV_SUPPORTED_MAX_MHZ MHz"
+        lock="untested, this check never writes"
+        [[ "$NV_CLOCK_CONTROL" == untested ]] || lock="not supported by the driver"
+        doctor_line OK GPU-clocks "graphics ${NV_CLOCK_MHZ:-unknown} MHz now, ${NV_MAX_CLOCK_MHZ:-unknown} MHz design max, $supported; clock lock: $lock"
+    fi
+
+    if [[ "$NV_MODE" == discrete ]]; then
+        doctor_line OK GPU-mode "discrete (dGPU only): the internal panel is driven by the NVIDIA GPU"
+    elif [[ "$NV_MODE" == hybrid ]]; then
+        doctor_line OK GPU-mode "hybrid: the internal panel is driven by the $(nv_vendor_name "$NV_PANEL_VENDOR") GPU at $NV_PANEL_BDF"
+    else
+        doctor_line OK GPU-mode "unknown: no connected internal panel (eDP) found"
+    fi
+    doctor_line OK GPU-outputs "$(doctor_gpu_outputs_text)"
+    doctor_line OK GPU-firmware "$(nv_firmware_detail)"
+}
+
+doctor_gpu_limits_warn() {
+    doctor_line WARN GPU-limits "$1"
+    GPU_LIMITS_WARNINGS=1
+}
+
+doctor_gpu_limits_fail() {
+    if [[ "$DOCTOR_BEFORE_ENABLE" == 1 ]]; then
+        doctor_gpu_limits_warn "$1; enabling the service applies it"
+    else
+        doctor_line FAIL GPU-limits "$1; re-run 'legion-powerctl apply'"
+        GPU_LIMITS_FAILURES=1
+    fi
+}
+
+# The GPU keys of PROFILE (the profile boot applies now) against the record and what
+# doctor_gpu_rows already read; it runs no nvidia-smi of its own. The first matching row wins.
+doctor_gpu_limits_row() {
+    local profile="${1:-$ACTIVE_PROFILE}" keys smi records record problem missing="" verb=is
+    local who="the active profile"
+    local -a out_of_range=() skipped=()
+    local -A applied=()
+    GPU_LIMITS_WARNINGS=0 GPU_LIMITS_FAILURES=0
+    [[ "$profile" == "$ACTIVE_PROFILE" ]] || who="the boot profile"
+    try_load_profile "$profile" || return 0
+    gpu_record_read || true
+
+    if [[ -z "$GPU_POWER_LIMIT$GPU_CLOCK_MAX" ]]; then
+        if [[ -z "$GR_POWER$GR_CLOCK" ]]; then
+            doctor_line OK GPU-limits "untouched: $who sets no GPU limit"
+        else
+            doctor_gpu_limits_warn "$(gpu_set_summary) is still set by an earlier apply; applying '$profile' restores the driver defaults"
+        fi
+        return 0
+    fi
+    keys="$(gpu_set_keys)"
+    smi="$(resolve_nvidia_smi)"
+    if [[ -z "$smi" || ! -x "$smi" ]]; then
+        doctor_gpu_limits_warn "$who sets $keys but no root-owned nvidia-smi was found in /usr/bin or /usr/local/bin; apply skips them"
+        return 0
+    fi
+
+    if [[ -n "$GPU_POWER_LIMIT" && -n "$NV_MIN_W" && -n "$NV_MAX_W" ]] && \
+            problem="$(gpu_power_range_problem "$GPU_POWER_LIMIT")"; then
+        out_of_range+=("$problem")
+    fi
+    if [[ -n "$GPU_CLOCK_MAX" && -n "$NV_SUPPORTED_MIN_MHZ" && -n "$NV_MAX_CLOCK_MHZ" ]] && \
+            problem="$(gpu_clock_range_problem "$GPU_CLOCK_MAX")"; then
+        out_of_range+=("$problem")
+    fi
+    if (( ${#out_of_range[@]} > 0 )); then
+        doctor_line FAIL GPU-limits "$(join_with '; ' "${out_of_range[@]}")"
+        GPU_LIMITS_FAILURES=1
+        return 0
+    fi
+
+    if records="$(last_apply_records)"; then
+        while IFS= read -r record; do
+            [[ -z "$record" ]] || applied[${record%%=*}]="${record#*=}"
+        done <<<"$records"
+    fi
+    if [[ "${applied[PROFILE]:-}" == "$profile" ]]; then
+        [[ -z "$GPU_POWER_LIMIT" || "${applied[GPU_POWER_APPLIED]:-}" != unsupported ]] || \
+            skipped+=("the driver does not allow changing the power limit on this GPU; GPU_POWER_LIMIT is skipped")
+        [[ -z "$GPU_CLOCK_MAX" || "${applied[GPU_CLOCK_APPLIED]:-}" != unsupported ]] || \
+            skipped+=("the driver does not allow changing the clock cap on this GPU; GPU_CLOCK_MAX is skipped")
+        if (( ${#skipped[@]} > 0 )); then
+            doctor_gpu_limits_warn "$(join_with '; ' "${skipped[@]}")"
+            return 0
+        fi
+        [[ -z "$GPU_POWER_LIMIT" || "${applied[GPU_POWER_APPLIED]:-}" != unavailable ]] || \
+            skipped+=("GPU_POWER_LIMIT was skipped at the last apply: the GPU was unavailable (see the GPU row)")
+        [[ -z "$GPU_CLOCK_MAX" || "${applied[GPU_CLOCK_APPLIED]:-}" != unavailable ]] || \
+            skipped+=("GPU_CLOCK_MAX was skipped at the last apply: the GPU was unavailable (see the GPU row)")
+        if (( ${#skipped[@]} > 0 )); then
+            doctor_gpu_limits_warn "$(join_with '; ' "${skipped[@]}")"
+            return 0
+        fi
+    fi
+
+    [[ -z "$GPU_POWER_LIMIT" || "$GR_POWER" == "$GPU_POWER_LIMIT" ]] || missing="GPU_POWER_LIMIT"
+    if [[ -n "$GPU_CLOCK_MAX" && "$GR_CLOCK" != "$GPU_CLOCK_MAX" ]]; then
+        [[ -z "$missing" ]] || verb=are
+        missing+="${missing:+ and }GPU_CLOCK_MAX"
+    fi
+    if [[ -n "$missing" ]]; then
+        doctor_gpu_limits_fail "$missing $verb not applied"
+        return 0
+    fi
+    if [[ -n "$GPU_CLOCK_MAX" && "${applied[PROFILE]:-}" == "$profile" && \
+            "${applied[GPU_CLOCK_APPLIED]:-}" == no ]]; then
+        doctor_gpu_limits_fail "nvidia-smi did not confirm the GPU clock cap"
+        return 0
+    fi
+    if [[ "$NV_STATE" != active ]]; then
+        doctor_line OK GPU-limits "$(gpu_set_summary); not read back: the GPU state is ${NV_STATE:-absent}"
+        return 0
+    fi
+    if [[ -n "$GR_POWER" && -n "$NV_LIMIT_W" ]] && ! values_match "$NV_LIMIT_W" "$GR_POWER"; then
+        doctor_gpu_limits_fail "power limit wanted $GR_POWER W, reads $(nv_human "$NV_LIMIT_W") W"
+        return 0
+    fi
+    if [[ -n "$GR_POWER" && -z "$NV_LIMIT_W" ]]; then
+        doctor_line OK GPU-limits "$(gpu_set_summary); not read back: nvidia-smi did not report power.limit"
+        return 0
+    fi
+    doctor_line OK GPU-limits "in force: $(gpu_set_summary ' accepted by the driver')"
+}
+
+# Platform-profile, BIOS, Charger and Fans, after platform_probe and charger_probe. Each is
+# OK or WARN, never FAIL, and each reads its own sysfs, so a machine without one of them
+# gets an OK row that says so.
+doctor_platform_rows() {
+    local choices="${PF_CHOICES[*]:-none}" here records record recorded_version="" recorded_date=""
+    PLATFORM_WARNINGS=0
+
+    if [[ -z "$PF_PROFILE" ]]; then
+        doctor_line OK Platform-profile "not exposed by this kernel"
+    elif [[ "$PF_PROFILE" == custom ]]; then
+        doctor_line OK Platform-profile "custom ($PF_SOURCE; choices: $choices); manual power and fan settings take effect in this profile"
+    elif in_list custom "${PF_CHOICES[@]}"; then
+        doctor_line OK Platform-profile "$PF_PROFILE ($PF_SOURCE; choices: $choices); manual power and fan settings take effect only in custom, so the firmware's own limits for $PF_PROFILE apply"
+    else
+        doctor_line OK Platform-profile "$PF_PROFILE ($PF_SOURCE; choices: $choices); this kernel offers no custom profile"
+    fi
+
+    # last-apply.env lives in /run, so the record compared here is always of this boot.
+    if [[ -z "$PF_BIOS_VERSION" ]]; then
+        doctor_line OK BIOS "not reported by DMI"
+    else
+        here="$PF_BIOS_VERSION (${PF_BIOS_DATE:-date unknown})"
+        if records="$(last_apply_records)"; then
+            while IFS= read -r record; do
+                case "$record" in
+                    BIOS_VERSION=*) nv_clean recorded_version "${record#*=}" ;;
+                    BIOS_DATE=*) nv_clean recorded_date "${record#*=}" ;;
+                esac
+            done <<<"$records"
+        fi
+        nv_clean recorded_version "${recorded_version:0:64}"
+        nv_clean recorded_date "${recorded_date:0:64}"
+        if [[ -z "$recorded_version" ]]; then
+            doctor_line OK BIOS "$here; no apply in this boot has recorded it"
+        elif [[ "$recorded_version" != "$PF_BIOS_VERSION" || "$recorded_date" != "$PF_BIOS_DATE" ]]; then
+            doctor_line WARN BIOS "$here differs from $recorded_version (${recorded_date:-date unknown}) recorded by the last apply: BIOS updates are reported to have changed thermal limits on a related Legion model, so re-apply, re-check Limits and the GPU rows, and re-measure (docs/TUNING.md)"
+            PLATFORM_WARNINGS=$(( PLATFORM_WARNINGS + 1 ))
+        else
+            doctor_line OK BIOS "$here, as recorded by the last apply; a flash across a reboot is not tracked"
+        fi
+    fi
+
+    case "$CH_SOURCE" in
+        usb-c)
+            here="watts not reported"
+            [[ -z "$CH_WATTS" ]] || here="$CH_WATTS W negotiated"
+            doctor_line WARN Charger "USB-C power delivery online, $here; sustained CPU and GPU limits may not hold on USB-C power: use the barrel adapter for sustained load"
+            PLATFORM_WARNINGS=$(( PLATFORM_WARNINGS + 1 ))
+            ;;
+        mains) doctor_line OK Charger "AC adapter online (Mains); no USB-C supply online; sysfs does not report the adapter's watts" ;;
+        battery) doctor_line OK Charger "on battery: no AC adapter or USB-C supply online" ;;
+        *) doctor_line OK Charger "unknown: no Mains or USB-C supply under $POWER_SUPPLY_ROOT" ;;
+    esac
+
+    fan_rows
+    if (( ${#FAN_GROUPS[@]} == 0 )); then
+        doctor_line OK Fans "no fan speed sensors under $HWMON_ROOT (lenovo-wmi-other provides them from kernel 7.0, LenovoLegionLinux earlier)"
+    elif (( ${#FAN_STALLS[@]} > 0 )); then
+        doctor_line WARN Fans "$(join_with '; ' "${FAN_GROUPS[@]}"); $(join_with '; ' "${FAN_STALLS[@]}"): check that fan under load"
+        PLATFORM_WARNINGS=$(( PLATFORM_WARNINGS + 1 ))
+    else
+        doctor_line OK Fans "$(join_with '; ' "${FAN_GROUPS[@]}")"
+    fi
+}
+
+# One FAIL row per AC_PROFILE or BATTERY_PROFILE that cannot boot, on either source, then
+# what boot applies on the source now, unless a FAIL row already says it.
+doctor_power_source_rows() {
+    local key name problem where
+    POWER_SOURCE_FAILURES=0 POWER_SOURCE_WARNINGS=0
+    for key in AC_PROFILE BATTERY_PROFILE; do
+        name="${!key}"
+        [[ -n "$name" ]] || continue
+        problem="$(boot_profile_problem "$name")" || continue
+        where="on AC power"
+        [[ "$key" == AC_PROFILE ]] || where="on battery"
+        doctor_line FAIL Power-source "$key '$name' $problem; $where boot falls back to '$ACTIVE_PROFILE' and the boot unit reports a failure"
+        POWER_SOURCE_FAILURES=$(( POWER_SOURCE_FAILURES + 1 ))
+    done
+    if [[ "$BOOT_SOURCE" == unknown ]]; then
+        doctor_line WARN Power-source "could not tell AC from battery; boot applies '$ACTIVE_PROFILE' (ACTIVE_PROFILE)"
+        POWER_SOURCE_WARNINGS=1
+    elif [[ "$BOOT_KEY" == ACTIVE_PROFILE ]] || ! boot_profile_problem "$BOOT_PROFILE" >/dev/null; then
+        doctor_line OK Power-source "$(power_source_text "$BOOT_SOURCE"); boot applies '$BOOT_PROFILE' ($BOOT_KEY)"
+    fi
+}
+
+# OK, or WARN (and a failed return) when an event REAPPLY_ON names cannot reach the CLI;
+# never FAIL, so reapply never decides whether enable may run.
+doctor_reapply_row() {
+    local systemctl_bin="$1" state=""
+    local -a problems=()
+    if [[ -z "$REAPPLY_ON" ]]; then
+        doctor_line OK Reapply off
+        return 0
+    fi
+    if reapply_names "$REAPPLY_ON" resume && [[ -n "$systemctl_bin" && -x "$systemctl_bin" ]]; then
+        state="$("$systemctl_bin" is-enabled "$REAPPLY_RESUME_UNIT" 2>/dev/null || true)"
+        nv_first_line state "$state"
+        [[ "$state" == enabled ]] || \
+            problems+=("REAPPLY_ON names resume, but $REAPPLY_RESUME_UNIT is not enabled; run 'sudo legion-powerctl enable --reapply-on $REAPPLY_ON'")
+    fi
+    if reapply_names "$REAPPLY_ON" ac && [[ ! -e "$UDEV_RULE" ]]; then
+        problems+=("REAPPLY_ON names ac, but $UDEV_RULE is missing; reinstall legion-powerctl")
+    fi
+    if (( ${#problems[@]} > 0 )); then
+        doctor_line WARN Reapply "$(join_with '; ' "${problems[@]}")"
+        return 1
+    fi
+    doctor_line OK Reapply "after $(reapply_text "$REAPPLY_ON")"
 }
 
 cmd_doctor() {
@@ -2073,7 +4765,7 @@ cmd_doctor() {
     fi
 
     load_global_config
-    local profile_error="" scratch_pointer=""
+    local profile_error="" scratch_pointer="" falls_back="boot falls back to balanced"
     if [[ "$ACTIVE_PROFILE" == powerbench-* ]]; then
         scratch_pointer="$ACTIVE_PROFILE"
         ACTIVE_PROFILE=balanced
@@ -2084,11 +4776,13 @@ cmd_doctor() {
         doctor_line FAIL Profile "$missing"
         ((failures += 1))
     elif profile_error="$( (load_profile "$ACTIVE_PROFILE" && validate_profile "$ACTIVE_PROFILE") 2>&1 >/dev/null )"; then
+        [[ -z "$AC_PROFILE$BATTERY_PROFILE" ]] || \
+            falls_back="when the power source is unknown or its key is unset or unusable, boot falls back to balanced"
         if [[ -e "$CONFIG_FILE" && "$CONFIG_NAMES_PROFILE" == 0 ]]; then
-            doctor_line WARN Profile "$CONFIG_FILE sets no ACTIVE_PROFILE; boot falls back to balanced and the boot unit reports a failure"
+            doctor_line WARN Profile "$CONFIG_FILE sets no ACTIVE_PROFILE; $falls_back and the boot unit reports a failure"
             ((warnings += 1))
         elif [[ -n "$scratch_pointer" ]]; then
-            doctor_line WARN Profile "$CONFIG_FILE names the scratch profile '$scratch_pointer'; boot falls back to balanced and the boot unit reports a failure"
+            doctor_line WARN Profile "$CONFIG_FILE names the scratch profile '$scratch_pointer'; $falls_back and the boot unit reports a failure"
             ((warnings += 1))
         else
             doctor_line OK Profile "$ACTIVE_PROFILE"
@@ -2098,8 +4792,16 @@ cmd_doctor() {
         doctor_line FAIL Profile "'$ACTIVE_PROFILE' is invalid: ${profile_error:-unreadable profile file}"
         ((failures += 1))
     fi
+    resolve_boot_profile
+    if [[ -n "$AC_PROFILE$BATTERY_PROFILE" ]]; then
+        doctor_power_source_rows
+        failures=$(( failures + POWER_SOURCE_FAILURES ))
+        warnings=$(( warnings + POWER_SOURCE_WARNINGS ))
+    fi
+    local boot_target
+    boot_target="$(boot_target_profile)"
 
-    if [[ -n "$ryzenadj" && -x "$ryzenadj" ]] && try_load_profile "$ACTIVE_PROFILE"; then
+    if [[ -n "$ryzenadj" && -x "$ryzenadj" ]] && try_load_profile "$boot_target"; then
         local drift_detail="" drift_rc=0
         drift_detail="$(verify_ryzenadj_limits "$ryzenadj")" || drift_rc=$?
         case "$drift_rc" in
@@ -2129,6 +4831,20 @@ cmd_doctor() {
                 ;;
         esac
     fi
+    doctor_x3d_rows "$boot_target"
+    warnings=$(( warnings + X3D_DOCTOR_WARNINGS ))
+
+    platform_probe
+    charger_probe
+    doctor_gpu_rows "$systemctl_bin"
+    warnings=$(( warnings + GPU_DOCTOR_WARNINGS ))
+    doctor_gpu_limits_row "$boot_target"
+    warnings=$(( warnings + GPU_LIMITS_WARNINGS ))
+    failures=$(( failures + GPU_LIMITS_FAILURES ))
+    doctor_platform_rows
+    warnings=$(( warnings + PLATFORM_WARNINGS ))
+    doctor_battery_row
+    warnings=$(( warnings + BATTERY_DOCTOR_WARNINGS ))
 
     if [[ -n "$systemctl_bin" && -x "$systemctl_bin" ]]; then
         doctor_line OK systemd "$systemctl_bin"
@@ -2136,16 +4852,23 @@ cmd_doctor() {
         doctor_line FAIL systemd "systemctl not found"
         ((failures += 1))
     fi
+    doctor_reapply_row "$systemctl_bin" || ((warnings += 1))
 
     printf '\nDoctor result: %d failure(s), %d warning(s).\n' "$failures" "$warnings"
     (( failures == 0 ))
 }
 
 cmd_enable() {
-    local force=0
+    local force=0 reapply_set=0 reapply=""
     while (( $# > 0 )); do
         case "$1" in
             --force) force=1 ;;
+            --reapply-on)
+                [[ $# -ge 2 && -n "$(trim "$2")" ]] || die "--reapply-on needs a value: resume, ac, resume,ac or none."
+                reapply="$(reapply_list "$2")" || die "--reapply-on takes resume, ac, resume,ac or none; got '$2'."
+                reapply_set=1
+                shift
+                ;;
             -h|--help) usage; return 0 ;;
             *) die "Unknown enable option: $1" ;;
         esac
@@ -2173,26 +4896,55 @@ cmd_enable() {
 
     local ryzenadj drift_detail="" drift_rc=5
     load_global_config
+    resolve_boot_profile
     ryzenadj="$(resolve_ryzenadj)"
-    if [[ -n "$ryzenadj" && -x "$ryzenadj" ]] && try_load_profile "$ACTIVE_PROFILE"; then
+    if [[ -n "$ryzenadj" && -x "$ryzenadj" ]] && try_load_profile "$(boot_target_profile)"; then
         drift_rc=0
         drift_detail="$(verify_ryzenadj_limits "$ryzenadj")" || drift_rc=$?
     fi
+    [[ "$drift_rc" != 1 ]] || die "$SERVICE_NAME is enabled, but the limits are still not in force: $drift_detail"
+    (( reapply_set == 0 )) || enable_reapply "$systemctl_bin" "$reapply"
     case "$drift_rc" in
         0) success "$SERVICE_NAME is enabled and the active profile was applied." ;;
-        1) die "$SERVICE_NAME is enabled, but the limits are still not in force: $drift_detail" ;;
         4) success "$SERVICE_NAME is enabled and reported success; not read back: $drift_detail." ;;
         *) success "$SERVICE_NAME is enabled and reported success; the limits could not be read back." ;;
     esac
 }
 
+# Only the resume instance is ever enabled: udev starts the ac one, and the CLI decides at
+# event time from REAPPLY_ON. The unit changes first, so a failure leaves REAPPLY_ON alone.
+enable_reapply() {
+    local systemctl_bin="$1" list="$2" verb=disable
+    if reapply_names "$list" resume; then
+        verb=enable
+    fi
+    acquire_mutation_lock
+    run_unlocked "$systemctl_bin" "$verb" "$REAPPLY_RESUME_UNIT" || \
+        die "Could not $verb $REAPPLY_RESUME_UNIT; REAPPLY_ON was not changed."
+    write_reapply_config "$list"
+    info "Reapply after firmware events: $(reapply_text "$list")."
+}
+
 cmd_disable() {
     refuse_without_dry_run disable
     require_root
-    local systemctl_bin
+    local systemctl_bin state
     systemctl_bin="$(resolve_systemctl)"
     [[ -n "$systemctl_bin" && -x "$systemctl_bin" ]] || die "systemctl not found."
     run_unlocked "$systemctl_bin" disable --now "$SERVICE_NAME"
+    state="$(run_unlocked "$systemctl_bin" is-enabled "$REAPPLY_RESUME_UNIT" 2>/dev/null || true)"
+    nv_first_line state "$state"
+    if [[ "$state" == enabled ]]; then
+        run_unlocked "$systemctl_bin" disable "$REAPPLY_RESUME_UNIT" || \
+            warn "Could not disable $REAPPLY_RESUME_UNIT; no event reapplies while $SERVICE_NAME is disabled."
+    fi
+    if config_reapply_value >/dev/null; then
+        LOCK_BUSY_MESSAGE="$SERVICE_NAME is disabled, so no further event reapplies, but another power operation is running, so REAPPLY_ON was kept in $CONFIG_FILE. Run 'sudo legion-powerctl disable' again when it finishes."
+        acquire_mutation_lock
+        LOCK_BUSY_MESSAGE=""
+        write_reapply_config ""
+        info "Reapply after firmware events: off."
+    fi
     success "$SERVICE_NAME is disabled. Existing SMU settings remain until firmware changes them or the machine reboots."
 }
 
@@ -2256,6 +5008,7 @@ main() {
         delete|remove-profile) cmd_delete "$@" ;;
         status) cmd_status "$@" ;;
         doctor|check) cmd_doctor "$@" ;;
+        battery) cmd_battery "$@" ;;
         repair) cmd_repair "$@" ;;
         enable) cmd_enable "$@" ;;
         disable) cmd_disable "$@" ;;
