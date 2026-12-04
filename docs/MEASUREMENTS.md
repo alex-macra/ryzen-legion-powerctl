@@ -173,6 +173,14 @@ Values chosen on the machine from what F6.4 reported:
 | F6.13 GPU utilization during the game | | | |
 | F6.13 Enforced limit during the CPU ladder | | | |
 | F6.13 `GPU VERDICT` of the real ladder | | | |
+| F6.14 GUI caption and tooltip with the dGPU asleep | | | |
+| F6.15 GUI caption against the driver range | | | |
+| F6.15 Caption read by Orca on the GPU fields | | | |
+| F6.16 GUI problems for `P+`, `CAP+` and a decimal | | | |
+| F6.17 `Leave as is` saves an empty `GPU_CLOCK_MAX` | | | |
+| F6.18 Strip tiles, tooltip and enforced limit after a GUI apply | | | |
+| F6.18 Orca reading of the running cell | | | |
+| F6.19 Boot back on the daily profile, tooltip without a cap | | | |
 
 ## M7. Firmware events
 

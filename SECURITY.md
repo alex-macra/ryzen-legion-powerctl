@@ -13,15 +13,35 @@ Only the latest release is supported. There are no backports.
 
 ## What this project does with privilege
 
-`legion-powerctl` writes AMD SMU power and thermal limits through RyzenAdj,
-writes CPUFreq sysfs attributes and the `amd_x3d_mode` attribute of the
-`amd_x3d_vcache` driver, and manages one systemd unit. All of that requires
-root. There are three ways it gets there:
+`legion-powerctl` writes, as root:
+
+- AMD SMU power and thermal limits, through RyzenAdj;
+- CPUFreq sysfs attributes (minimum and maximum frequency, boost and the EPP
+  preference), and the power-profiles-daemon profile through `powerprofilesctl`;
+- the `amd_x3d_mode` attribute of the `amd_x3d_vcache` driver;
+- the battery charge mode: the battery's `charge_types`, or the vendor
+  conservation attribute (ideapad_acpi's `conservation_mode` or
+  LenovoLegionLinux's `battery_conservation`);
+- the NVIDIA GPU power limit with `nvidia-smi -pl` and the graphics clock lock
+  with `nvidia-smi -lgc`, and their restores, `-pl` back to the driver default
+  and `-rgc`, for only what it set;
+- its own files under `/etc/legion-powerctl/`, `/run/legion-powerctl/` and
+  `/var/lib/legion-powerctl/`;
+- the enablement of the boot unit `legion-powerctl.service` and of the reapply
+  template unit `legion-powerctl-reapply@.service`.
+
+There are four ways it gets there:
 
 1. **`sudo legion-powerctl ...`** - the plain CLI path.
 2. **The one-shot boot service**, which runs `legion-powerctl apply --boot` as
    root at startup.
-3. **`pkexec`**, used by `legion-powerctl-gui`, which is itself unprivileged and
+3. **The reapply unit**, `legion-powerctl-reapply@<event>.service`, which runs
+   `legion-powerctl apply --event <event>` as root. systemd starts the `resume`
+   instance after a resume once `enable --reapply-on resume` has enabled it, and
+   the udev rule `85-legion-powerctl.rules` starts the `ac` instance on every
+   plug or unplug of a Mains supply. The CLI applies nothing unless `REAPPLY_ON`
+   in `config.conf` names the event and the boot unit is enabled.
+4. **`pkexec`**, used by `legion-powerctl-gui`, which is itself unprivileged and
    never runs as root.
 
 ## The polkit surface

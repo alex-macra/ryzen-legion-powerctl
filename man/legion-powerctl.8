@@ -25,6 +25,10 @@ power and BATTERY_PROFILE on battery, falling back to ACTIVE_PROFILE for an unse
 If it cannot tell AC from battery it warns and applies ACTIVE_PROFILE. If the profile
 a key names is missing, invalid or a scratch profile, it applies ACTIVE_PROFILE and
 exits with an error naming the key. An explicit PROFILE ignores both keys.
+Without a PROFILE, a BATTERY_CONSERVATION in config.conf is held first, before the
+profile is loaded and validated and before the ryzenadj check, because it is a
+machine-wide setting independent of the profile; the charge mode is therefore written
+even when the apply then fails on a broken profile or a missing ryzenadj.
 .TP
 .B apply --event resume|ac [--dry-run]
 Reapply the boot profile after a resume or an AC adapter change; the reapply unit runs

@@ -564,6 +564,105 @@ Nothing in this section raises a GPU limit above the driver's default.
   of the real ladder.
   Record: M6.
 
+The last items check the GUI against the same driver, on one desktop of your choice (F3 and
+F4 cover both). The GUI never runs `nvidia-smi` itself; everything it shows comes from the
+`status --json` poll, so wait 15 seconds after a change before reading the window. The
+caption and the tooltip print a figure without trailing zeros, so `175.00 W` raw reads
+`175 W` there.
+
+- [ ] F6.14 With your daily profile running (F6.12) and nothing using the dGPU, let it
+  suspend as in F6.3. Open the GUI, select `gpu-probe` in the profile list, and hover the
+  readout of the `RUNNING NOW` cell:
+
+  ```bash
+  cat /sys/bus/pci/devices/<BDF>/power/runtime_status
+  ```
+
+  Expect: `suspended`. Advanced has opened by itself, since `gpu-probe` sets a GPU value,
+  and its fields `GPU power limit (W)` and `GPU clock cap (MHz)` read `P` and `CAP`. The
+  caption under them reads
+  `The NVIDIA GPU is asleep, so its range was not read; the CLI checks it when it applies.`,
+  and the readout tooltip reads `NVIDIA GPU asleep, not read`. If the dGPU did not stay
+  suspended, record that instead.
+  Record: M6.
+- [ ] F6.15 Wake the dGPU with the F6.8 load and leave the load running. After the next
+  poll, compare the caption with the driver:
+
+  ```bash
+  legion-powerctl status --json
+  nvidia-smi --query-gpu=power.min_limit,power.max_limit,power.default_limit,clocks.max.gr --format=csv
+  ```
+
+  Expect: the caption reads `GPU power limit: driver range <min>-<max> W, default <W> W.`
+  and then
+  `GPU clock cap: up to <MHz> MHz; the CLI checks the lowest supported clock when it applies.`,
+  where the figures equal `min_power_limit_w`, `max_power_limit_w`,
+  `default_power_limit_w` and `max_graphics_clock_mhz` of the `gpu` object and the raw
+  query. When `power_limit_control` in that object is `not_supported`, the first line
+  reads
+  `GPU power limit: the driver does not allow changing it on this GPU; apply skips it with a warning.`
+  instead, and the same holds for `GPU clock cap` with `clock_lock_control`. A line
+  ending `driver range unknown; the CLI checks it when it applies.` means the driver
+  gave no range for that key; copy it. With Orca, Tab to each GPU field: the caption is
+  read as its description.
+  Record: M6.
+- [ ] F6.16 In the same editor, without saving, type `P+` into `GPU power limit (W)` and
+  `CAP+` into `GPU clock cap (MHz)`, press `Ctrl+S`, then type `100.5` into the power
+  field. Put `P` and `CAP` back afterwards.
+  Expect: under the editor,
+  `Problem: GPU power limit must be <min>-<max> W, the driver's range.` and
+  `Problem: GPU clock cap must be at most <MHz> MHz, the driver's design maximum.`, with
+  the F6.15 figures; `Apply now` is disabled, and `Ctrl+S` shows `Fix these first:` with
+  the same two problems and asks for no password. `100.5` gives
+  `Problem: GPU power limit must be a whole number of watts, or Leave as is.` A key the
+  F6.15 caption called not changeable gives no range problem, since apply skips it with a
+  warning. With `P` and `CAP` back, no problem line remains.
+  Record: M6.
+- [ ] F6.17 Check that an empty field leaves the key empty, which leaves the GPU untouched:
+  set `GPU clock cap (MHz)` to `Leave as is`, keep `P`, save with `Ctrl+S` and
+  authenticate, then read the profile:
+
+  ```bash
+  legion-powerctl show gpu-probe
+  grep '^GPU_' /etc/legion-powerctl/profiles.d/gpu-probe.conf
+  ```
+
+  Expect: the status bar says `Saved profile 'gpu-probe'.`; `show` prints
+  `GPU power limit: <P> W` and `GPU clock max:   untouched`; the file holds
+  `GPU_POWER_LIMIT=<P>` and an empty `GPU_CLOCK_MAX=`. Then choose `CAP` again, save, and
+  check that `show` prints `GPU clock max:   <CAP> MHz`.
+  Record: M6.
+- [ ] F6.18 With the load still running, press `Apply now` on `gpu-probe` and authenticate
+  (this also makes it the boot profile). Hover the readout of the `RUNNING NOW` cell and
+  listen to that cell with Orca:
+
+  ```bash
+  legion-powerctl status --json
+  nvidia-smi --query-gpu=enforced.power.limit --format=csv,noheader
+  ```
+
+  Expect: the status bar starts with
+  `Applied 'gpu-probe'. It will also be applied at boot.`, followed by the first warning
+  when the apply skipped a GPU key; the strip still shows exactly the four CPU figures and no GPU tile. The tooltip reads
+  `GPU limit <W> W, GPU clock cap <CAP> MHz` when F6.7 accepted the cap, or
+  `GPU limit <W> W` when the apply skipped it. `<W>` equals `enforced_power_limit_w` and
+  the raw enforced limit (the GUI and the query read moments apart, and nvidia-powerd can
+  move it), and `<CAP>` equals `gpu_set.clock_max_mhz`. What Orca reads ends with `; `
+  and the tooltip text. When F6.7 printed that the driver does not allow a change, the
+  Advanced caption now reads the `does not allow changing it on this GPU` line for that
+  key. `GPU limit unreadable` in place of the figure is a finding; copy it.
+  Record: M6.
+- [ ] F6.19 Stop the load and put boot back on your daily profile:
+
+  ```bash
+  sudo legion-powerctl select <daily> --apply
+  ```
+
+  Expect: the same restore lines as F6.10; after the next poll the tooltip reads
+  `GPU limit <W> W` with no clock cap, or `NVIDIA GPU asleep, not read` once the dGPU
+  suspends again.
+  Record: M6.
+
 ## F7. Firmware events
 
 - [ ] F7.1 Check that reading the SMU needs root:

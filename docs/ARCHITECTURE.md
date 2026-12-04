@@ -50,7 +50,7 @@ the CLI being one copyable file. Instead of directories, the file is divided by
 | Configuration and profile loading | `load_global_config`, `load_profile`, `try_load_profile` |
 | Validation | `validate_profile` and the frequency rules |
 | Writing configuration and profiles | `write_global_config`, `write_profile`, `print_profile` |
-| Hardware application | `run_or_print`, `write_sysfs`, and the `apply_*` steps, with `apply_gpu` last; `apply_battery_conservation` runs before the profile loads, and only for an apply that took the boot profile from `config.conf` |
+| Hardware application | `run_or_print`, `write_sysfs`, and the `apply_*` steps, with `apply_gpu` last; `apply_battery_conservation` runs before the profile loads and validates and before the RyzenAdj preflight, and only for an apply that took the boot profile from `config.conf` |
 | Commands: profiles | `apply`, `configure`, `wizard`, `select`, `list`, `show`, `delete` |
 | Status | `collect_status` and the text, JSON and Waybar renderers |
 | Doctor | the diagnostic checks and DMI, lockdown and Secure Boot probes |
@@ -134,6 +134,11 @@ sidebar because those are what it acts on.
 An apply without a PROFILE (boot, an event, or a plain `apply`) first holds
 `BATTERY_CONSERVATION`, when `config.conf` sets it, through the one charge-mode attribute the
 battery driver offers. A problem there is a warning and never changes the apply's result.
+This runs under the power-operation lock but before step 1: before the boot profile is
+loaded and validated and before the RyzenAdj preflight. So when the boot profile is broken
+or RyzenAdj is missing, the charge mode is still written and the apply then fails. The
+order is deliberate: conservation is a machine-wide setting from `config.conf`, independent
+of the profile, so a profile that cannot be applied does not stop it being held.
 
 The power-profile request is nonfatal because desktop implementations differ. Missing RyzenAdj is fatal because the central power limits cannot be applied without it.
 

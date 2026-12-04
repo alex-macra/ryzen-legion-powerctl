@@ -1,5 +1,5 @@
 [Unit]
-Description=Apply configurable Lenovo Legion CPU and NVIDIA GPU limits once at boot
+Description=Apply Lenovo Legion CPU and NVIDIA GPU limits, the X3D preference and battery conservation once at boot
 Documentation=file:///usr/share/doc/legion-powerctl/README.md
 After=systemd-modules-load.service dbus.service power-profiles-daemon.service
 ConditionFileIsExecutable=/usr/bin/legion-powerctl
@@ -16,9 +16,10 @@ StateDirectory=legion-powerctl
 StateDirectoryMode=0755
 # Up to five nvidia-smi calls (5 s per query, 10 s per write, at most 35 s) can follow the CPU steps.
 TimeoutStartSec=90s
-# ProtectSystem stays "full", not "strict": this writes CPUFreq/EPP sysfs and
-# /run/legion-powerctl, and RyzenAdj needs a usable SMU interface (see the device note below). Do not
-# add ProtectKernelTunables - it blocks the sysfs writes this service exists for.
+# ProtectSystem stays "full", not "strict": this writes CPUFreq/EPP sysfs, the amd_x3d_mode
+# attribute, the battery charge-mode attribute and /run/legion-powerctl, and RyzenAdj needs a
+# usable SMU interface (see the device note below). Do not add ProtectKernelTunables - it
+# blocks the sysfs writes this service exists for.
 NoNewPrivileges=yes
 ProtectHome=yes
 PrivateTmp=yes

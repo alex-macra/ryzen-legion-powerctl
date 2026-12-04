@@ -311,7 +311,8 @@ project uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
   or LenovoLegionLinux `battery_conservation`) and keeps it as `BATTERY_CONSERVATION` in
   `config.conf`, which every apply without a profile then holds; `unset` leaves the
   firmware's setting alone. Rapid charge is read, never written, so `on` is refused while
-  it is on. `battery status`, a `status` line, a `battery` object in `status --json` and
+  it reads on; where rapid charge is not exposed or cannot be read, `on` warns that the
+  driver turns it off if the firmware had it on, and goes ahead. `battery status`, a `status` line, a `battery` object in `status --json` and
   a `Charge-mode` doctor row show the mode read only. FIELD-TEST F14 lists the hardware
   assumptions to confirm.
 - A profile can set `X3D_MODE=cache` or `frequency` (`configure --x3d-mode`, empty for
@@ -338,8 +339,9 @@ project uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
   reason outside this tool, naming the platform profile as the likely cause; neither
   command enables a unit or writes the platform profile. New rows report the display
   outputs of each GPU without waking the dGPU (`GPU-outputs`), the platform profile and
-  its choices, the BIOS (a WARN when DMI differs from what the last apply recorded), the
-  charger (a WARN on USB-C, with the negotiated watts), and the fans (a WARN when fan1
+  its choices, the BIOS (a WARN when DMI differs from what the last apply recorded,
+  within one boot only: the record lives in `/run`, so the reboot a BIOS update needs
+  clears it, and a record that survives it is a follow-up), the charger (a WARN on USB-C, with the negotiated watts), and the fans (a WARN when fan1
   or fan2 reads 0 rpm while the other spins on the same chip, naming the chip when there
   are several; any other fan is listed only). `status --json` gains a last
   `platform` object, and an apply records `BIOS_VERSION` and `BIOS_DATE` in
@@ -488,8 +490,8 @@ project uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
   CPU limits compared, the throughput change when the file has one, and the Tctl cost.
   A game run without a recorded score is called GPU-bound by telemetry only.
   `LEGION_POWERBENCH_GPU_BUSY_PCT` (default 95) sets when the GPU counts as saturated. A
-  ladder whose restoration profile has GPU limits refuses to start when they changed
-  since that profile was applied.
+  ladder whose restoration profile has GPU limits or an `X3D_MODE` refuses to start when
+  they changed since that profile was applied.
 
 ### Changed
 

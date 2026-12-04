@@ -909,4 +909,27 @@ assert_contains 'Cannot restore: invalid GPU limits' "$(short_run "$TMP/gpu-chan
 assert_eq '' "$(<"$LOG")" 'an invalid GPU record still invoked a helper'
 reset_machine
 
+printf 'Test 61: an X3D_MODE changed since the apply is refused, an absent or empty one is not\n'
+printf 'X3D_MODE=cache\n' >> "$PROFILES/balanced-plus.conf"
+output="$(short_run "$TMP/x3d-changed.csv" 2>&1 || true)"
+assert_contains 'Cannot restore: restoration profile changed since it was applied; apply it again first' "$output" \
+    'a profile whose X3D_MODE is not in its record was accepted'
+assert_fails 'a dry run accepted a profile whose X3D_MODE is not in its record' short_run "$TMP/x3d-changed.csv" --dry-run
+assert_eq '' "$(<"$LOG")" 'a refused X3D_MODE change still invoked a helper'
+[[ ! -e "$TMP/x3d-changed.csv" ]] || { printf 'FAIL: a refused run created output\n' >&2; exit 1; }
+printf 'X3D_MODE=frequency\n' >> "$STATE/last-apply.env"
+assert_contains 'Cannot restore: restoration profile changed since it was applied; apply it again first' \
+    "$(short_run "$TMP/x3d-changed.csv" --dry-run 2>&1 || true)" 'an X3D_MODE edited from frequency to cache was accepted'
+reset_machine
+printf 'X3D_MODE=cache\n' | tee -a "$PROFILES/balanced-plus.conf" >> "$STATE/last-apply.env"
+output="$(short_run "$TMP/x3d-same.csv" --dry-run 2>&1)" || {
+    printf 'FAIL: a restoration profile with an unchanged X3D_MODE was not restorable\n%s\n' "$output" >&2
+    exit 1
+}
+reset_machine
+printf 'X3D_MODE=\n' >> "$STATE/last-apply.env"
+output="$(short_run "$TMP/x3d-neutral.csv" --dry-run 2>&1)"
+refute_contains 'Cannot restore' "$output" 'a record with an empty X3D_MODE was refused'
+reset_machine
+
 printf '\nAll legion-powerbench tests passed.\n'

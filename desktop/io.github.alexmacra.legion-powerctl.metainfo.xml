@@ -20,7 +20,9 @@
       button maps to a command of the same command-line tool, legion-powerctl, and the
       privileged ones run through polkit; the panel itself never runs as root. A
       profile can also cap an NVIDIA GPU power limit and graphics clock, set only through
-      nvidia-smi and only within the range the driver reports. It does not undervolt,
+      nvidia-smi and only within the range the driver reports, and choose the cache or frequency
+      preference of an AMD X3D CPU. The battery conservation mode can be held at every boot,
+      written only through the battery driver's own attribute. It does not undervolt,
       overclock, apply GPU offsets, flash a VBIOS or write Lenovo EC fan tables.
     </p>
     <p>

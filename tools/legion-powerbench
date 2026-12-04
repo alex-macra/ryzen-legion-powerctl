@@ -555,6 +555,7 @@ try:
     pairs = [["" if v is None else str(v) for v in (record.get(r), profile.get(p))] for r, p in gpu]
     if any(v and not re.fullmatch(r"[1-9][0-9]{0,4}", v) for pair in pairs for v in pair):
         raise ValueError("invalid GPU limits")
+    pairs.append(["" if v is None else str(v) for v in (record.get("x3d_mode"), profile.get("x3d_mode"))])
     if any(applied != saved_value for applied, saved_value in pairs):
         raise ValueError("restoration profile changed since it was applied; apply it again first")
     print(name, *limits, json.dumps(record), sep="\n")

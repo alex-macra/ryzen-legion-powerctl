@@ -34,10 +34,12 @@ legion-powerctl applies AMD Ryzen CPU power and thermal limits (STAPM, slow
 and fast PPT, Tctl) on Lenovo Legion laptops through RyzenAdj, from plain
 profile files, once or at every boot. A profile can also cap an NVIDIA GPU
 power limit and graphics clock, set only through the NVIDIA driver's own tool
-and only within the range the driver reports. It does not lower voltages,
-overclock, flash a VBIOS or write Lenovo EC fan tables. It also ships an
-optional Qt control panel and a measurement harness that shows which limit
-is binding.
+and only within the range the driver reports, and choose the cache or
+frequency preference of an AMD X3D CPU. The battery conservation mode can be
+held at every boot, written only through the battery driver's own attribute.
+It does not lower voltages, overclock, flash a VBIOS or write Lenovo EC fan
+tables. It also ships an optional Qt control panel and a measurement harness
+that shows which limit is binding.
 
 RyzenAdj writes low-level CPU power values; start conservatively. Legion is a
 trademark of Lenovo; this project is not affiliated with Lenovo or AMD.
